@@ -186,16 +186,15 @@ class Handler(BaseHTTPRequestHandler):
                 if path is None:
                     return self._send(400, json.dumps({"error": "not a workspace"}))
                 return self._send(200, json.dumps({"ok": True, "workspace": path}))
-            if not parse_remote_workspace(ws) and not os.path.isdir(canonical_workspace(ws)):
-                # a missing workspace would leave the recents at once
-                return self._send(400, json.dumps({"error": "the directory does not exist"}))
-            entry = self.registry.unhide(ws)
+            # a workspace whose directory is gone leaves the hidden list
+            entry = self.registry.unhide(ws, remove_missing=True)
         except ValueError:
             return self._send(400, json.dumps({"error": "bad workspace"}))
         if entry is None:
             return self._send(404, json.dumps({"error": "not hidden"}))
-        out = {"ok": True, "workspace": entry["path"], "recent": "recent" in entry}
-        if "recent" not in entry and os.path.isdir(entry["path"]):
+        out = {"ok": True, "workspace": entry["path"], "recent": "recent" in entry,
+               "removed": bool(entry.get("removed"))}
+        if "recent" not in entry and not out["removed"] and os.path.isdir(entry["path"]):
             # back among the scan finds: the page has no rescan to wait for
             out["found"] = {"path": entry["path"], **self.registry.stats(entry["path"])}
         return self._send(200, json.dumps(out))

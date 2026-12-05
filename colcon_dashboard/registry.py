@@ -84,10 +84,16 @@ class Registry:
             self.unhide(ws)
         with self.lock:
             hidden = self._hidden_entry(ws)
-            if hidden is not None:  # an unstar from a page with an old list
-                if isinstance(hidden.get("recent"), dict):
-                    hidden["recent"]["fav"] = False
-                    self._save_hidden()
+            if hidden is not None:
+                # still hidden: a page with an old list, or a missing
+                # directory. The star waits in the saved entry.
+                recent = hidden.get("recent")
+                if isinstance(recent, dict):
+                    recent["fav"] = bool(fav)
+                elif fav:
+                    hidden["recent"] = {"path": hidden["path"],
+                                        "last_used": time.time(), "fav": True}
+                self._save_hidden()
                 return
             for r in self.recents:
                 if r["path"] == ws:
@@ -308,15 +314,30 @@ class Registry:
                              daemon=True).start()
         return path
 
-    def unhide(self, ws):
+    def unhide(self, ws, remove_missing=False):
         """Take a workspace off the hidden list and put its recents entry
-        back. Returns the entry of the hidden list, or None."""
+        back. Returns the entry of the hidden list, or None. A local
+        workspace whose directory is gone stays hidden, or with
+        remove_missing leaves the hidden list and the entry says removed."""
         names = self._names(ws)
         with self.lock:
             entry = next((h for h in self.hidden if h["path"] in names), None)
-            if entry is None:
-                return None
+        if entry is None:
+            return None
+        try:
+            remote = parse_remote_workspace(entry["path"])
+        except ValueError:
+            remote = None
+        missing = not remote and not os.path.isdir(entry["path"])
+        if missing and not remove_missing:
+            return None
+        with self.lock:
+            if entry not in self.hidden:
+                return None  # another request took it
             self.hidden.remove(entry)
+            if missing:
+                self._save_hidden()
+                return {**entry, "removed": True}
             recent = entry.get("recent")
             if isinstance(recent, dict) and not any(
                     r.get("path") == entry["path"] for r in self.recents):
@@ -328,7 +349,7 @@ class Registry:
         if isinstance(recent, dict):
             if recent.get("remote_registered"):
                 self.monitor(entry["path"], touch=False, register_remote=True)
-            elif self.notifying():
+            elif self.watching():
                 self.monitor(entry["path"], touch=False)  # as watch_recents does
         return entry
 
@@ -377,6 +398,12 @@ class Registry:
 
     def notifying(self):
         return self.notify_mode in ("on", "sound")
+
+    def watching(self):
+        """True when the server watches the recents with no page open: to
+        auto-prune them, to run the [notify] command, and to notify."""
+        return bool((CONFIG.auto_prune_keep and CONFIG.auto_prune_keep >= 1)
+                    or CONFIG.notify_command or self.notifying())
 
     def restore_remote_workspaces(self):
         for entry in list(self.recents):
@@ -489,9 +516,11 @@ class Registry:
     def _drop_missing(self):
         """A recent local workspace whose directory is gone leaves the
         list. Opening it again, or a scan that finds it, brings it back.
-        The hidden list keeps its entries: they are the user's choice."""
+        A starred one stays, as missing, and so do the hidden entries:
+        they are the user's choice, and a drive can come back."""
         with self.lock:
-            paths = [r.get("path") for r in self.recents if isinstance(r, dict)]
+            paths = [r.get("path") for r in self.recents
+                     if isinstance(r, dict) and not r.get("fav")]
         missing = set()
         for path in paths:
             if not isinstance(path, str):

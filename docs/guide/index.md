@@ -49,7 +49,7 @@ The workspace picker has the sections **Starred**, **Recent**, **Found on disk**
 
 The first time the picker opens, it asks before it searches your home folder for colcon workspaces. It saves your answer and does not ask again. To change the answer, click **Scan roots…** (see [home directory scan](../configuration.md#home-directory-scan)). To search other folders too, add them as [scan roots](../configuration.md#extra-scan-roots). When three or more found workspaces share a parent folder, they fold into one row.
 
-When the directory of a recent workspace no longer exists, the picker removes the workspace from the list. If the directory comes back, paste its path into the picker, or let the scan find it. A hidden workspace whose directory is gone stays in **Hidden** and shows as missing.
+When the directory of a recent workspace no longer exists, the picker removes the workspace from the list. If the directory comes back, paste its path into the picker, or let the scan find it. A starred workspace stays in **Starred** and shows as missing, because its drive can come back. A hidden workspace whose directory is gone stays in **Hidden** and shows as missing, with a **Remove** button in place of **Unhide**.
 
 A hidden local workspace stays hidden while a page of it is open, and that page keeps working. A page of a hidden remote workspace stops, because the dashboard closes its SSH connection. A hidden workspace comes back when you click **Unhide**, paste its path into the picker, open it from the command line, or star it. The server keeps the hidden list in `~/.cache/colcon-dashboard/hidden.json`.
 

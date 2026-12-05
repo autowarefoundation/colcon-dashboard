@@ -375,10 +375,12 @@ function renderHidden(list, hidden) {
       `<span class="wname">${esc(shown.slice(cut))}</span>` +
       `<span class="wdir">&lrm;${esc(shown.slice(0, cut))}&lrm;</span>` +
       `<span class="wmeta">${h.exists === false ? 'missing' : `hidden ${fmtAgo(h.hidden_at)}`}</span>` +
-      '<button class="linkbtn unhide">Unhide</button>';
+      `<button class="linkbtn unhide">${h.exists === false ? 'Remove' : 'Unhide'}</button>`;
     const unhide = row.querySelector('.unhide');
-    unhide.title = 'put it back in the list';
-    unhide.setAttribute('aria-label', `unhide ${shown}`);
+    // the directory is gone: there is no list to go back to
+    unhide.title = h.exists === false ? 'remove from the list: the directory is gone'
+                                      : 'put it back in the list';
+    unhide.setAttribute('aria-label', `${h.exists === false ? 'remove' : 'unhide'} ${shown}`);
     unhide.onclick = () => unhideWs(h.path);
     rowActions.set(row, () => unhideWs(h.path));
     list.appendChild(row);

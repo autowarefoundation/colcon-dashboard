@@ -540,7 +540,6 @@ class ApiTest(unittest.TestCase):
         make_build(gone, BUILD_ID, [])
         q = urllib.parse.quote(gone, safe="")
         self.post("/api/register?ws=" + q)
-        self.post("/api/favorite?ws=" + q + "&fav=1")
         shutil.rmtree(gone)
         self.assertEqual(self.workspaces(), ([], []))
         self.assertNotIn((gone, None), registry.monitors)
@@ -550,8 +549,20 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.post("/api/register?ws=" + q)[0], 200)
         self.assertEqual(self.workspaces(), ([gone], []))
 
-    def test_hidden_missing_workspace_stays_hidden(self):
+    def test_missing_starred_workspace_keeps_its_star(self):
         self.fresh_registry()
+        gone = os.path.join(self.tmp.name, "unmounted_ws")
+        make_build(gone, BUILD_ID, [])
+        q = urllib.parse.quote(gone, safe="")
+        self.post("/api/register?ws=" + q)
+        self.post("/api/favorite?ws=" + q + "&fav=1")
+        shutil.rmtree(gone)  # the drive is away for a moment
+        d = json.loads(self.get("/api/workspaces")[1])
+        self.assertEqual([(w["path"], w["fav"], w["exists"]) for w in d["workspaces"]],
+                         [(gone, True, False)])
+
+    def test_hidden_missing_workspace_stays_hidden(self):
+        registry = self.fresh_registry()
         gone = os.path.join(self.tmp.name, "hidden_gone_ws")
         make_build(gone, BUILD_ID, [])
         q = urllib.parse.quote(gone, safe="")
@@ -560,9 +571,26 @@ class ApiTest(unittest.TestCase):
         shutil.rmtree(gone)
         d = json.loads(self.get("/api/workspaces")[1])
         self.assertEqual([(h["path"], h["exists"]) for h in d["hidden"]], [(gone, False)])
-        # no unhide while it is missing: the list would drop it at once
+        # a star or a register from a page with an old list keeps it hidden
+        self.assertEqual(self.post("/api/favorite?ws=" + q + "&fav=1")[0], 200)
+        self.assertEqual(self.post("/api/register?ws=" + q)[0], 400)
+        self.assertEqual(self.workspaces(), ([], [gone]))
+        self.assertTrue(self.hidden_entry(registry, gone)["recent"]["fav"])
+        # Remove (the unhide of a missing workspace) drops it from both lists
         st, body = self.post("/api/workspaces/unhide?ws=" + q)
-        self.assertEqual((st, body["error"]), (400, "the directory does not exist"))
+        self.assertEqual((st, body["removed"], body["recent"]), (200, True, True))
+        self.assertEqual(self.workspaces(), ([], []))
+        self.assertEqual(Registry().hidden, [])
+
+    def test_unhide_watches_for_auto_prune(self):
+        registry = self.fresh_registry()
+        ws = urllib.parse.quote(self.ws, safe="")
+        self.post("/api/register?ws=" + ws)
+        self.post("/api/workspaces/hide?ws=" + ws)
+        with mock.patch.object(registry_mod.CONFIG, "auto_prune_keep", 3), \
+                mock.patch.object(registry, "notifying", return_value=False):
+            self.post("/api/workspaces/unhide?ws=" + ws)
+        self.assertIn((self.ws, None), registry.monitors)
 
     def test_hidden_workspace_sends_no_notifications(self):
         from colcon_dashboard import notify
