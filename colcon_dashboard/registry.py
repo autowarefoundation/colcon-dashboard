@@ -43,6 +43,10 @@ class Registry:
                 self.recents = json.load(f)
         except (OSError, ValueError):
             self.recents = []
+        # a damaged file must not stop the server or a request
+        self.recents = [self._clean_entry(r, r["path"])
+                        for r in (self.recents if isinstance(self.recents, list) else [])
+                        if isinstance(r, dict) and isinstance(r.get("path"), str)]
         self.hidden = self._load_hidden()
         # an older server (a downgrade) ignores the hidden list and can
         # list a workspace again. The workspace stays hidden, and its
@@ -62,6 +66,15 @@ class Registry:
                         if not (isinstance(r, dict) and r.get("path") in hidden)]
         self.base_url = None  # set in main(): what a click on a notification opens
         self.notify_mode = self._load_notify()
+
+    @staticmethod
+    def _clean_entry(entry, path):
+        """A recents entry from a file, with the fields that the code reads
+        in the types that it expects."""
+        used = entry.get("last_used")
+        if isinstance(used, bool) or not isinstance(used, (int, float)):
+            used = 0
+        return {**entry, "path": path, "last_used": used}
 
     def _save(self):
         try:
@@ -93,9 +106,22 @@ class Registry:
 
     def set_favorite(self, ws, fav):
         names = self._names(ws)
-        with self.lock:
-            hidden = self._hidden_named(names)
-            if hidden is not None:
+        for _ in range(3):
+            with self.lock:
+                hidden = self._hidden_named(names)
+                if hidden is None:
+                    # in the lock section of that look: a hide between the
+                    # two leaves the workspace in both lists
+                    for r in self.recents:
+                        if r["path"] == ws:
+                            r["fav"] = bool(fav)
+                            break
+                    else:
+                        self.recents.insert(
+                            0, {"path": ws, "last_used": time.time(),
+                                "fav": bool(fav)})
+                    self._save()
+                    return
                 # a page with an old list: the saved entry takes the star
                 recent = hidden.get("recent")
                 if isinstance(recent, dict):
@@ -104,20 +130,12 @@ class Registry:
                     hidden["recent"] = {"path": hidden["path"],
                                         "last_used": time.time(), "fav": True}
                 self._save_hidden()
-        if hidden is not None:
-            if fav:
-                self.unhide(ws)  # a star shows the workspace again
-            return  # an unstar keeps it hidden
-        with self.lock:
-            for r in self.recents:
-                if r["path"] == ws:
-                    r["fav"] = bool(fav)
-                    break
-            else:
-                self.recents.insert(
-                    0, {"path": ws, "last_used": time.time(),
-                        "fav": bool(fav)})
-            self._save()
+            if not fav:
+                return  # an unstar keeps it hidden
+            if self.unhide(ws) is not None:
+                return  # a star shows the workspace again
+            # another request took it off the hidden list in between: the
+            # next look finds it in the recents, or nowhere
 
     def stats(self, ws):
         """Build count, log size, and last build time, cached briefly."""
@@ -260,8 +278,17 @@ class Registry:
             return []
         if not isinstance(hidden, list):
             return []
-        return [h for h in hidden
-                if isinstance(h, dict) and isinstance(h.get("path"), str)]
+        out = []
+        for h in hidden:
+            if not (isinstance(h, dict) and isinstance(h.get("path"), str)):
+                continue
+            # the saved entry goes back into the recents at an unhide
+            if isinstance(h.get("recent"), dict):
+                h["recent"] = self._clean_entry(h["recent"], h["path"])
+            else:
+                h.pop("recent", None)
+            out.append(h)
+        return out
 
     def _save_hidden(self):
         # this file has the only copy of the star and the remote
@@ -343,10 +370,18 @@ class Registry:
         with self.lock:
             # the lists as they are now: the entry that this hide saves is
             # the recents entry, or the one that an earlier hide saved
-            old = next((r for r in self.recents if r.get("path") in names), None)
+            same = [r for r in self.recents if r.get("path") in names]
+            old = same[0] if same else None
             if old is None:
                 prev = self._hidden_named(names)
                 old = prev.get("recent") if prev else None
+            elif len(same) > 1:
+                # two entries name one directory (it moved and left a
+                # link): a star of either entry stays
+                old = dict(old)
+                for flag in ("fav", "remote_registered"):
+                    if any(r.get(flag) for r in same):
+                        old[flag] = True
             self.recents = [r for r in self.recents if r.get("path") not in names]
             self.hidden = [h for h in self.hidden if h["path"] not in names]
             entry = {"path": path, "hidden_at": time.time()}
@@ -387,27 +422,28 @@ class Registry:
         if entry is None:
             return None
         missing = self._dir_missing(entry["path"])
-        recent = entry.get("recent")
-        if remove:
-            if not missing:
-                return None  # the directory is back: this is an unhide now
-        elif missing and not (isinstance(recent, dict) and recent.get("fav")):
-            return None
+        if remove and not missing:
+            return None  # the directory is back: this is an unhide now
         with self.lock:
-            if entry not in self.hidden:
+            if not any(h is entry for h in self.hidden):
                 return None  # another request took it
+            # the saved entry as it is now: a star can come after the first look
+            recent = entry.get("recent")
+            if not isinstance(recent, dict):
+                recent = None
+            if missing and not remove and not (recent and recent.get("fav")):
+                return None
             self.hidden.remove(entry)
             if remove:
                 self._save_hidden()
                 return {**entry, "removed": True}
-            if isinstance(recent, dict) and not any(
-                    r.get("path") == entry["path"] for r in self.recents):
+            if recent and not any(r.get("path") == entry["path"] for r in self.recents):
                 # at the front: at its old place, a full list cuts it at once
-                self.recents.insert(0, recent)
+                self.recents.insert(0, self._clean_entry(recent, entry["path"]))
                 del self.recents[24:]
             self._save()
             self._save_hidden()
-        if isinstance(recent, dict) and not missing:
+        if recent and not missing:
             if recent.get("remote_registered"):
                 self.monitor(entry["path"], touch=False, register_remote=True)
             elif self.watching():

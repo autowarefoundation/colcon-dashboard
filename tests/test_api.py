@@ -548,6 +548,82 @@ class ApiTest(unittest.TestCase):
                 registry.hide(d)
         self.assertEqual([h["path"] for h in registry.hidden], dirs[:0:-1])
 
+    def test_damaged_saved_entry_does_not_break_the_lists(self):
+        registry = self.fresh_registry()
+        hidden_file = os.path.join(registry_mod.CACHE_DIR, "hidden.json")
+        ws = urllib.parse.quote(self.ws, safe="")
+        for recent in ({"fav": True}, {}, {"path": 5, "last_used": "x"}, ["junk"]):
+            with open(hidden_file, "w") as f:
+                json.dump([{"path": self.ws, "recent": recent}], f)
+            with open(registry_mod.REGISTRY_FILE, "w") as f:
+                json.dump([], f)
+            Handler.registry = Registry()
+            self.assertEqual(self.post("/api/workspaces/unhide?ws=" + ws)[0], 200, recent)
+            self.assertEqual(self.get("/api/state?ws=" + ws)[0], 200, recent)
+            self.assertEqual(self.workspaces(), ([self.ws], []), recent)
+            Handler.registry.monitors.pop((self.ws, None)).stop()
+            self.assertEqual(len(Registry().recents), 1)  # the file loads after a restart
+        Handler.registry = registry
+
+    def test_damaged_recents_file_loads(self):
+        self.fresh_registry()
+        for content in (None, 5, "abc", ["/x"], [{}], [{"path": 5}],
+                        [{"path": self.ws}, {"path": self.ws, "last_used": "x"}]):
+            with open(registry_mod.REGISTRY_FILE, "w") as f:
+                json.dump(content, f)
+            fresh = Registry()
+            self.assertEqual({r["path"] for r in fresh.recents},
+                             {self.ws} if isinstance(content, list) and len(content) == 2
+                             else set(), content)
+            fresh.overview()
+            fresh.touch(self.ws)
+
+    def test_hide_keeps_the_star_of_two_entries_for_one_directory(self):
+        registry = self.fresh_registry()
+        real = os.path.join(self.tmp.name, "b", "twice_ws")
+        make_build(real, BUILD_ID, [])
+        link = os.path.join(self.tmp.name, "twice_link")
+        os.symlink(real, link)
+        # the directory moved and left a link: the star is on the old path
+        with registry.lock:
+            registry.recents = [{"path": real, "last_used": 2},
+                                {"path": link, "last_used": 1, "fav": True}]
+        self.assertEqual(registry.hide(link), real)
+        self.assertEqual(registry.recents, [])
+        self.assertTrue(self.hidden_entry(registry, real)["recent"]["fav"])
+
+    def test_star_during_an_unhide_keeps_the_star(self):
+        registry = self.fresh_registry()
+        registry.hide(self.ws)  # no saved entry, as a hidden scan find
+        self.assertNotIn("recent", self.hidden_entry(registry, self.ws))
+        unhide, check = registry.unhide, Registry._dir_missing
+        at_unhide, go = threading.Event(), threading.Event()
+
+        def star_unhide(ws, remove=False):  # the unhide inside set_favorite
+            at_unhide.set()
+            go.wait(5)
+            return unhide(ws, remove)
+        star = threading.Thread(target=registry.set_favorite, args=(self.ws, True))
+
+        def between_the_locks(path):
+            # the unhide read the entry: now another tab stars the row, and
+            # that request stops before its own unhide
+            if not star.is_alive() and not at_unhide.is_set():
+                registry.unhide = star_unhide
+                star.start()
+                self.assertTrue(at_unhide.wait(5))
+            return check(path)
+        try:
+            with mock.patch.object(Registry, "_dir_missing", staticmethod(between_the_locks)):
+                self.assertIsNotNone(unhide(self.ws))
+                go.set()
+                star.join(5)
+        finally:
+            del registry.unhide
+        self.assertEqual(registry.hidden, [])
+        self.assertEqual([(r["path"], r.get("fav")) for r in registry.recents],
+                         [(self.ws, True)])
+
     def test_missing_workspace_leaves_the_list(self):
         registry = self.fresh_registry()
         gone = os.path.join(self.tmp.name, "moved_ws")

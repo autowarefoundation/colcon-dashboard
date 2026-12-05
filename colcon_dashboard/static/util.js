@@ -229,8 +229,8 @@ function placePanel(panel) {
 }
 
 addEventListener('pointerdown', ev => {
-  // a toast is no "outside": its Undo acts on the open panel
-  if (ev.target.closest?.('#confirm, #toasts')) return;
+  // the Undo of a toast is no "outside": it acts on the open panel
+  if (ev.target.closest?.('#confirm, .tundo')) return;
   for (const [panel, cfg] of PANELS) {
     if (panel.hidden || cfg.side || cfg.inPlace()) continue;
     if (boxOf(panel).contains(ev.target) || cfg.trigger.contains(ev.target)) continue;
