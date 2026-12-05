@@ -48,7 +48,7 @@ const foldedSecs = new Set((() => {
   } catch (e) { return ['hidden']; }
 })());
 const hiding = new Set();  // the hides that wait for the server: no second POST
-const rowActions = new WeakMap();  // a row: its hide or show action, for the keys
+const rowActions = new WeakMap();  // a row: its hide or unhide action, for the keys
 const openGroups = new Set();  // expanded parent directories
 const GROUP_MIN = 3;  // this many finds in one directory fold into a group
 
@@ -121,7 +121,7 @@ function offerUndo(path, shown) {
   // longer than a plain toast: the undo needs time to find
   const t = toast(`<b>${esc(shown)}</b> is hidden. ` +
                   '<button class="linkbtn tundo">Undo</button>', 'info', null, 15000);
-  t.querySelector('.tundo').onclick = () => showWs(path);
+  t.querySelector('.tundo').onclick = () => unhideWs(path);
 }
 
 // the undo of a hide that left the page of that workspace
@@ -135,10 +135,10 @@ function offerPendingUndo() {
   } catch (e) { /* a broken entry: no undo */ }
 }
 
-async function showWs(path) {
-  const r = await postJson(`/api/workspaces/show?ws=${encodeURIComponent(path)}`);
+async function unhideWs(path) {
+  const r = await postJson(`/api/workspaces/unhide?ws=${encodeURIComponent(path)}`);
   if (!r.ok) {
-    toast(`Not shown: ${esc(r.error)}`);
+    toast(`Not unhidden: ${esc(r.error)}`);
     return;
   }
   hiddenItems = hiddenItems.filter(h => h.path !== r.workspace);
@@ -375,12 +375,12 @@ function renderHidden(list, hidden) {
       `<span class="wname">${esc(shown.slice(cut))}</span>` +
       `<span class="wdir">&lrm;${esc(shown.slice(0, cut))}&lrm;</span>` +
       `<span class="wmeta">${h.exists === false ? 'missing' : `hidden ${fmtAgo(h.hidden_at)}`}</span>` +
-      '<button class="linkbtn show">Show</button>';
-    const show = row.querySelector('.show');
-    show.title = 'show in the list again';
-    show.setAttribute('aria-label', `show ${shown} in the list again`);
-    show.onclick = () => showWs(h.path);
-    rowActions.set(row, () => showWs(h.path));
+      '<button class="linkbtn unhide">Unhide</button>';
+    const unhide = row.querySelector('.unhide');
+    unhide.title = 'put it back in the list';
+    unhide.setAttribute('aria-label', `unhide ${shown}`);
+    unhide.onclick = () => unhideWs(h.path);
+    rowActions.set(row, () => unhideWs(h.path));
     list.appendChild(row);
   }
 }
@@ -693,7 +693,7 @@ export function initWsPicker() {
       ev.preventDefault();
       moveWsHighlight(ev.key === 'ArrowDown' ? 1 : -1);
     } else if (ev.key === 'Delete' && ev.shiftKey) {
-      // hide or show the highlighted row, as Chrome drops a suggestion
+      // hide or unhide the highlighted row, as Chrome drops a suggestion
       const hit = $('#wslist .kbd');
       const act = hit && rowActions.get(hit);
       if (!act) return;
@@ -706,7 +706,7 @@ export function initWsPicker() {
     } else if (ev.key === 'Enter') {
       const hit = $('#wslist .kbd');
       const rows = $('#wslist').querySelectorAll('a.wsrow');
-      if (hit?.classList.contains('hid')) hit.querySelector('.show').click();
+      if (hit?.classList.contains('hid')) hit.querySelector('.unhide').click();
       else if (hit) hit.click();
       else if (looksLikePath(wsQuery)) {
         openWorkspace(wsQuery);

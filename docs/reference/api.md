@@ -28,8 +28,8 @@ Every answer carries the `X-Dashboard-Version` header with the version of the se
 | `/api/scan-home/set?value=` (POST) | Saves the `scan_home` answer (`yes` or `no`) in config.ini. If the server cannot save it in the file, `saved` is false and the answer applies until the server restarts |
 | `/api/register?ws=` (POST) | Registers a local path or remote URI. A hidden workspace leaves the hidden list |
 | `/api/favorite?ws=&fav=1` (POST) | Pins or unpins a workspace |
-| `/api/workspaces/hide?ws=` (POST) | Moves a workspace to the hidden list and stops its monitors. A page request does not show it again |
-| `/api/workspaces/show?ws=` (POST) | Takes a workspace off the hidden list and puts back its recents entry |
+| `/api/workspaces/hide?ws=` (POST) | Moves a workspace to the hidden list and stops its monitors. A page request does not unhide it |
+| `/api/workspaces/unhide?ws=` (POST) | Takes a workspace off the hidden list and puts back its recents entry |
 | `/api/builds/delete?ws=&build=` (POST) | Deletes the logs of one local build. Remote workspaces return a read-only error |
 | `/api/builds/prune?ws=&keep=3` (POST) | Deletes all but the newest local runs of each kind. Remote workspaces return a read-only error |
 | `/api/state?ws=` | Job states, counts, timings, build metadata |

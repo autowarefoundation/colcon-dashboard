@@ -81,7 +81,7 @@ class Registry:
 
     def set_favorite(self, ws, fav):
         if fav:
-            self.show(ws)
+            self.unhide(ws)
         with self.lock:
             hidden = self._hidden_entry(ws)
             if hidden is not None:  # an unstar from a page with an old list
@@ -223,8 +223,8 @@ class Registry:
     # -- hidden workspaces --------------------------------------------------
     # A hidden workspace leaves the recents and the scan finds, and keeps
     # its recents entry (star, remote registration) for the way back. A
-    # page request does not show it again, because an open tab of the
-    # workspace asks every second. Only register, star, or show do.
+    # page request does not unhide it, because an open tab of the
+    # workspace asks every second. Only register, star, or unhide do.
 
     HIDDEN_MAX = 200
 
@@ -308,7 +308,7 @@ class Registry:
                              daemon=True).start()
         return path
 
-    def show(self, ws):
+    def unhide(self, ws):
         """Take a workspace off the hidden list and put its recents entry
         back. Returns the entry of the hidden list, or None."""
         names = self._names(ws)
@@ -338,7 +338,7 @@ class Registry:
         mon = self.monitor(ws, touch=False, register_remote=True)
         if mon is None:
             return None
-        self.show(ws)
+        self.unhide(ws)
         mon.last_request = time.time()
         remote = parse_remote_workspace(mon.workspace_id)
         self.touch(mon.workspace_id, register_remote=bool(remote))

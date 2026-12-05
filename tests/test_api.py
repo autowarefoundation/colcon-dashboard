@@ -337,7 +337,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(st, 400)
 
     def fresh_registry(self):
-        """A registry with its own cache directory: hide and show write
+        """A registry with its own cache directory: hide and unhide write
         the recents and the hidden list."""
         cache = tempfile.mkdtemp(dir=self.tmp.name)
         for name, value in (("CACHE_DIR", cache),
@@ -377,7 +377,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.workspaces(), ([], [self.ws]))
         # the hidden list survives a restart
         self.assertEqual([h["path"] for h in Registry().hidden], [self.ws])
-        st, body = self.post("/api/workspaces/show?ws=" + ws)
+        st, body = self.post("/api/workspaces/unhide?ws=" + ws)
         self.assertEqual((st, body["recent"]), (200, True))
         d = json.loads(self.get("/api/workspaces")[1])
         self.assertEqual([(w["path"], w["fav"]) for w in d["workspaces"]], [(self.ws, True)])
@@ -408,7 +408,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(found_paths(), [])
         self.assertEqual(self.workspaces(), ([], [found]))
         # back among the finds, not among the recents
-        st, body = self.post("/api/workspaces/show?ws=" + q)
+        st, body = self.post("/api/workspaces/unhide?ws=" + q)
         self.assertEqual((st, body["recent"], body["found"]["path"]), (200, False, found))
         self.assertEqual(found_paths(), [found])
         self.assertEqual(self.workspaces(), ([], []))
@@ -420,7 +420,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.post("/api/workspaces/hide")[0], 400)
         self.assertEqual(self.post("/api/workspaces/hide?ws=" + missing)[0], 400)
         self.assertEqual(self.post("/api/workspaces/hide?ws=ssh%3A%2F%2F")[0], 400)
-        self.assertEqual(self.post("/api/workspaces/show?ws=" + ws)[0], 404)
+        self.assertEqual(self.post("/api/workspaces/unhide?ws=" + ws)[0], 404)
         evil = {"Origin": "https://evil.example"}
         self.assertEqual(self.request("/api/workspaces/hide?ws=" + ws, "POST", evil), 403)
         self.assertEqual(self.workspaces(), ([], []))
@@ -446,7 +446,7 @@ class ApiTest(unittest.TestCase):
             # a restart does not connect again
             Registry().restore_remote_workspaces()
             self.assertEqual(registry.monitors, {})
-            self.assertEqual(self.post("/api/workspaces/show" + query)[0], 200)
+            self.assertEqual(self.post("/api/workspaces/unhide" + query)[0], 200)
             self.assertIn((remote, None), registry.monitors)
             self.assertEqual(self.workspaces(), ([remote], []))
 
@@ -461,7 +461,7 @@ class ApiTest(unittest.TestCase):
         for _ in range(2):  # a double click
             self.assertEqual(self.post("/api/workspaces/hide?ws=" + ws)[0], 200)
         self.assertEqual(len(registry.hidden), 1)
-        self.post("/api/workspaces/show?ws=" + ws)
+        self.post("/api/workspaces/unhide?ws=" + ws)
         d = json.loads(self.get("/api/workspaces")[1])
         self.assertEqual([(w["path"], w["fav"]) for w in d["workspaces"]], [(self.ws, True)])
 
@@ -508,7 +508,7 @@ class ApiTest(unittest.TestCase):
         with registry.lock:
             registry.recents = [{"path": "/r%d" % i, "last_used": time.time()}
                                 for i in range(24)]
-        self.post("/api/workspaces/show?ws=" + ws)
+        self.post("/api/workspaces/unhide?ws=" + ws)
         self.assertIn(self.ws, [r["path"] for r in registry.recents])
         self.assertEqual(len(registry.recents), 24)
 
@@ -560,8 +560,8 @@ class ApiTest(unittest.TestCase):
         shutil.rmtree(gone)
         d = json.loads(self.get("/api/workspaces")[1])
         self.assertEqual([(h["path"], h["exists"]) for h in d["hidden"]], [(gone, False)])
-        # no show while it is missing: the list would drop it at once
-        st, body = self.post("/api/workspaces/show?ws=" + q)
+        # no unhide while it is missing: the list would drop it at once
+        st, body = self.post("/api/workspaces/unhide?ws=" + q)
         self.assertEqual((st, body["error"]), (400, "the directory does not exist"))
 
     def test_hidden_workspace_sends_no_notifications(self):

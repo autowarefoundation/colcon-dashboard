@@ -1545,10 +1545,10 @@ body:not(.nows) #wspick #wslist, body:not(.nows) #wspick #wsroots {
 @media (hover: none) {
   #wslist .wsitem > .star, #wslist .wsitem > .hide { opacity: 1; }
 }
-/* a hidden workspace: dimmed, with its Show button at the end */
+/* a hidden workspace: dimmed, with its Unhide button at the end */
 #wslist .wsrow.hid { align-items: center; color: var(--muted); }
 #wslist .wsrow.hid .wname { color: var(--ink2); }
-#wslist .wsrow.hid .show { flex: none; }
+#wslist .wsrow.hid .unhide { flex: none; }
 /* a section header folds its section: the whole line is the button */
 .wssec .wsfold {
   flex: 1;

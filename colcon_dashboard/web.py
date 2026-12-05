@@ -189,7 +189,7 @@ class Handler(BaseHTTPRequestHandler):
             if not parse_remote_workspace(ws) and not os.path.isdir(canonical_workspace(ws)):
                 # a missing workspace would leave the recents at once
                 return self._send(400, json.dumps({"error": "the directory does not exist"}))
-            entry = self.registry.show(ws)
+            entry = self.registry.unhide(ws)
         except ValueError:
             return self._send(400, json.dumps({"error": "bad workspace"}))
         if entry is None:
@@ -266,7 +266,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, json.dumps({"error": "bad workspace"}))
             self.registry.set_favorite(ws, fav)
             return self._send(200, json.dumps({"ok": True}))
-        if path in ("/api/workspaces/hide", "/api/workspaces/show"):
+        if path in ("/api/workspaces/hide", "/api/workspaces/unhide"):
             return self._hide_workspace(q, path.endswith("/hide"))
         if path == "/api/scan-roots/set":
             return self._set_scan_roots(q)
