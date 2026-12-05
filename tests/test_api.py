@@ -7,6 +7,7 @@ dashboard.
 
 import json
 import os
+import shutil
 import tempfile
 import threading
 import time
@@ -448,6 +449,120 @@ class ApiTest(unittest.TestCase):
             self.assertEqual(self.post("/api/workspaces/show" + query)[0], 200)
             self.assertIn((remote, None), registry.monitors)
             self.assertEqual(self.workspaces(), ([remote], []))
+
+    def hidden_entry(self, registry, path):
+        return next((h for h in registry.hidden if h["path"] == path), None)
+
+    def test_second_hide_keeps_the_saved_entry(self):
+        registry = self.fresh_registry()
+        ws = urllib.parse.quote(self.ws, safe="")
+        self.post("/api/register?ws=" + ws)
+        self.post("/api/favorite?ws=" + ws + "&fav=1")
+        for _ in range(2):  # a double click
+            self.assertEqual(self.post("/api/workspaces/hide?ws=" + ws)[0], 200)
+        self.assertEqual(len(registry.hidden), 1)
+        self.post("/api/workspaces/show?ws=" + ws)
+        d = json.loads(self.get("/api/workspaces")[1])
+        self.assertEqual([(w["path"], w["fav"]) for w in d["workspaces"]], [(self.ws, True)])
+
+    def test_unstar_of_a_hidden_workspace_keeps_it_hidden(self):
+        registry = self.fresh_registry()
+        ws = urllib.parse.quote(self.ws, safe="")
+        self.post("/api/register?ws=" + ws)
+        self.post("/api/favorite?ws=" + ws + "&fav=1")
+        self.post("/api/workspaces/hide?ws=" + ws)
+        self.assertEqual(self.post("/api/favorite?ws=" + ws + "&fav=0")[0], 200)
+        self.assertEqual(self.workspaces(), ([], [self.ws]))
+        self.assertFalse(self.hidden_entry(registry, self.ws)["recent"]["fav"])
+
+    def test_hide_during_a_scan_is_not_listed(self):
+        self.use_tmp_config()
+        registry = self.fresh_registry()
+        root = os.path.join(self.tmp.name, "scan-race")
+        found = os.path.join(root, "raced_ws")
+        make_build(found, BUILD_ID, [])
+
+        def slow_discover(roots, home=True):
+            registry.hide(found)  # the user hides the row while the scan runs
+            return [found]
+        with mock.patch("colcon_dashboard.web.discover_all", slow_discover):
+            d = json.loads(self.get("/api/discover")[1])
+        self.assertEqual(d["workspaces"], [])
+
+    def test_register_of_a_missing_directory_keeps_it_hidden(self):
+        registry = self.fresh_registry()
+        gone = os.path.join(self.tmp.name, "gone_ws")
+        make_build(gone, BUILD_ID, [])
+        q = urllib.parse.quote(gone, safe="")
+        self.post("/api/register?ws=" + q)
+        self.post("/api/workspaces/hide?ws=" + q)
+        shutil.rmtree(gone)
+        self.assertEqual(self.post("/api/register?ws=" + q)[0], 400)
+        self.assertIsNotNone(self.hidden_entry(registry, gone))
+
+    def test_shown_workspace_survives_a_full_recents_list(self):
+        registry = self.fresh_registry()
+        ws = urllib.parse.quote(self.ws, safe="")
+        self.post("/api/register?ws=" + ws)
+        self.post("/api/workspaces/hide?ws=" + ws)
+        with registry.lock:
+            registry.recents = [{"path": "/r%d" % i, "last_used": time.time()}
+                                for i in range(24)]
+        self.post("/api/workspaces/show?ws=" + ws)
+        self.assertIn(self.ws, [r["path"] for r in registry.recents])
+        self.assertEqual(len(registry.recents), 24)
+
+    def test_hidden_list_load_and_limit(self):
+        registry = self.fresh_registry()
+        hidden_file = os.path.join(registry_mod.CACHE_DIR, "hidden.json")
+        with open(hidden_file, "w") as f:
+            f.write("{not json")
+        self.assertEqual(Registry().hidden, [])
+        # an older server listed a hidden workspace again
+        with open(hidden_file, "w") as f:
+            json.dump([{"path": self.ws}, "junk", {"path": 5}], f)
+        with open(registry_mod.REGISTRY_FILE, "w") as f:
+            json.dump([{"path": self.ws, "last_used": 1}], f)
+        fresh = Registry()
+        self.assertEqual(([r["path"] for r in fresh.recents], [h["path"] for h in fresh.hidden]),
+                         ([], [self.ws]))
+        dirs = [os.path.join(self.tmp.name, "cap%d" % i) for i in range(3)]
+        for d in dirs:
+            os.makedirs(d, exist_ok=True)
+        with mock.patch.object(Registry, "HIDDEN_MAX", 2):
+            for d in dirs:
+                registry.hide(d)
+        self.assertEqual([h["path"] for h in registry.hidden], dirs[:0:-1])
+
+    def test_missing_workspace_leaves_the_list(self):
+        registry = self.fresh_registry()
+        gone = os.path.join(self.tmp.name, "moved_ws")
+        make_build(gone, BUILD_ID, [])
+        q = urllib.parse.quote(gone, safe="")
+        self.post("/api/register?ws=" + q)
+        self.post("/api/favorite?ws=" + q + "&fav=1")
+        shutil.rmtree(gone)
+        self.assertEqual(self.workspaces(), ([], []))
+        self.assertNotIn((gone, None), registry.monitors)
+        self.assertEqual(Registry().recents, [])
+        # the directory comes back: opening it lists it again
+        make_build(gone, BUILD_ID, [])
+        self.assertEqual(self.post("/api/register?ws=" + q)[0], 200)
+        self.assertEqual(self.workspaces(), ([gone], []))
+
+    def test_hidden_missing_workspace_stays_hidden(self):
+        self.fresh_registry()
+        gone = os.path.join(self.tmp.name, "hidden_gone_ws")
+        make_build(gone, BUILD_ID, [])
+        q = urllib.parse.quote(gone, safe="")
+        self.post("/api/register?ws=" + q)
+        self.post("/api/workspaces/hide?ws=" + q)
+        shutil.rmtree(gone)
+        d = json.loads(self.get("/api/workspaces")[1])
+        self.assertEqual([(h["path"], h["exists"]) for h in d["hidden"]], [(gone, False)])
+        # no show while it is missing: the list would drop it at once
+        st, body = self.post("/api/workspaces/show?ws=" + q)
+        self.assertEqual((st, body["error"]), (400, "the directory does not exist"))
 
     def test_hidden_workspace_sends_no_notifications(self):
         from colcon_dashboard import notify

@@ -42,9 +42,12 @@ let wsHome = '';
 let hiddenItems = [];  // the hidden workspaces, newest first
 // the folded sections of the picker: starred, recent, found, hidden
 const foldedSecs = new Set((() => {
-  try { return JSON.parse(localStorage.getItem('cmc-wsfold')) || ['hidden']; }
-  catch (e) { return ['hidden']; }
+  try {
+    const saved = JSON.parse(localStorage.getItem('cmc-wsfold'));
+    return Array.isArray(saved) ? saved : ['hidden'];
+  } catch (e) { return ['hidden']; }
 })());
+const hiding = new Set();  // the hides that wait for the server: no second POST
 const rowActions = new WeakMap();  // a row: its hide or show action, for the keys
 const openGroups = new Set();  // expanded parent directories
 const GROUP_MIN = 3;  // this many finds in one directory fold into a group
@@ -85,13 +88,23 @@ async function openWorkspace(path) {
 // Hide takes a row out of every group and into Hidden. Nothing on disk
 // changes, so the toast offers an undo instead of a question first.
 async function hideWs(w) {
-  const r = await postJson(`/api/workspaces/hide?ws=${encodeURIComponent(w.path)}`);
+  if (hiding.has(w.path)) return;
+  hiding.add(w.path);
+  let r;
+  try {
+    r = await postJson(`/api/workspaces/hide?ws=${encodeURIComponent(w.path)}`);
+  } finally {
+    hiding.delete(w.path);
+  }
   if (!r.ok) {
     toast(`Not hidden: ${esc(r.error)}`);
     return;
   }
   if (w.path === WS || r.workspace === WS) {
-    location.search = '';  // the start page: this page left the list
+    // this page left the list: the start page offers the undo
+    sessionStorage.setItem('cmc-undohide',
+                           JSON.stringify({ path: r.workspace, shown: tildePath(w.path) }));
+    location.search = '';
     return;
   }
   const gone = p => p === w.path || p === r.workspace;
@@ -101,10 +114,25 @@ async function hideWs(w) {
                    exists: w.exists !== false, remote: w.remote },
                  ...hiddenItems.filter(h => !gone(h.path))];
   renderWsList();
+  offerUndo(r.workspace, tildePath(w.path));
+}
+
+function offerUndo(path, shown) {
   // longer than a plain toast: the undo needs time to find
-  const t = toast(`<b>${esc(tildePath(w.path))}</b> is hidden. ` +
+  const t = toast(`<b>${esc(shown)}</b> is hidden. ` +
                   '<button class="linkbtn tundo">Undo</button>', 'info', null, 15000);
-  t.querySelector('.tundo').onclick = () => showWs(r.workspace);
+  t.querySelector('.tundo').onclick = () => showWs(path);
+}
+
+// the undo of a hide that left the page of that workspace
+function offerPendingUndo() {
+  const saved = sessionStorage.getItem('cmc-undohide');
+  if (!saved) return;
+  sessionStorage.removeItem('cmc-undohide');
+  try {
+    const u = JSON.parse(saved);
+    if (typeof u?.path === 'string') offerUndo(u.path, String(u.shown || u.path));
+  } catch (e) { /* a broken entry: no undo */ }
 }
 
 async function showWs(path) {
@@ -166,7 +194,7 @@ function wsRow(w, inGroup) {
   star.innerHTML = icon('star');
   const hide = document.createElement('button');
   hide.className = 'hide';
-  hide.title = 'hide from the list';
+  hide.title = 'hide from the list (Shift+Delete)';
   hide.setAttribute('aria-label', `hide ${shown}`);
   hide.innerHTML = icon('hide');
   item.append(a, star, hide);
@@ -346,7 +374,7 @@ function renderHidden(list, hidden) {
       `<span class="wdot ${h.exists === false ? 'missing' : 'none'}"></span>` +
       `<span class="wname">${esc(shown.slice(cut))}</span>` +
       `<span class="wdir">&lrm;${esc(shown.slice(0, cut))}&lrm;</span>` +
-      `<span class="wmeta">hidden ${fmtAgo(h.hidden_at)}</span>` +
+      `<span class="wmeta">${h.exists === false ? 'missing' : `hidden ${fmtAgo(h.hidden_at)}`}</span>` +
       '<button class="linkbtn show">Show</button>';
     const show = row.querySelector('.show');
     show.title = 'show in the list again';
@@ -385,7 +413,8 @@ export function renderWsList() {
 }
 
 function mergeFound() {
-  const known = new Set(wsItems.map(w => w.path));
+  // a hide while a scan ran, or in another tab: the scan still has it
+  const known = new Set([...wsItems, ...hiddenItems].map(w => w.path));
   for (const w of foundItems) {
     if (!known.has(w.path)) wsItems.push({ ...w, exists: true, found: true });
   }
@@ -694,6 +723,7 @@ export function initWsPicker() {
   if (!WS) {
     document.body.classList.add('nows');  // the start page (style.css)
     openWsPicker();
+    offerPendingUndo();
   }
 }
 

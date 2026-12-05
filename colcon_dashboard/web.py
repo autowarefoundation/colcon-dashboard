@@ -186,6 +186,9 @@ class Handler(BaseHTTPRequestHandler):
                 if path is None:
                     return self._send(400, json.dumps({"error": "not a workspace"}))
                 return self._send(200, json.dumps({"ok": True, "workspace": path}))
+            if not parse_remote_workspace(ws) and not os.path.isdir(canonical_workspace(ws)):
+                # a missing workspace would leave the recents at once
+                return self._send(400, json.dumps({"error": "the directory does not exist"}))
             entry = self.registry.show(ws)
         except ValueError:
             return self._send(400, json.dumps({"error": "bad workspace"}))
@@ -481,9 +484,10 @@ class Handler(BaseHTTPRequestHandler):
             # the home directory only after the user said yes to it
             home = CONFIG.scan_home == "yes"
             roots = list(CONFIG.extra_roots)
+            dirs = discover_all(roots, home=home)
+            # read after the scan: a hide can come while the scan runs
             hidden = self.registry.hidden_paths()
-            found = [{"path": p, **self.registry.stats(p)}
-                     for p in discover_all(roots, home=home)
+            found = [{"path": p, **self.registry.stats(p)} for p in dirs
                      if p not in hidden and os.path.realpath(p) not in hidden]
             found.sort(key=lambda w: -(w.get("builds") or 0))  # by use
             searched = ([os.path.expanduser("~")] if home else []) + roots

@@ -1533,11 +1533,18 @@ body:not(.nows) #wspick #wslist, body:not(.nows) #wspick #wsroots {
   overflow: hidden;
 }
 #wslist .wprog span { display: block; height: 100%; background: var(--accent); }
-#wslist .wsitem > .star { visibility: hidden; font-size: var(--fs-m); }
-#wslist .wsitem > .hide { visibility: hidden; }
+/* the star and hide buttons show on hover, on the highlighted row, and on
+   keyboard focus: opacity, not visibility, so that Tab reaches them */
+#wslist .wsitem > .star { opacity: 0; font-size: var(--fs-m); }
+#wslist .wsitem > .hide { opacity: 0; }
 #wslist .wsitem:hover > .star, #wslist .wsitem:has(> .kbd) > .star,
-#wslist .wsitem > .star.on, #wslist .wsitem > .star:focus-visible,
-#wslist .wsitem:hover > .hide, #wslist .wsitem:has(> .kbd) > .hide { visibility: visible; }
+#wslist .wsitem > .star.on, #wslist .wsitem:focus-within > .star,
+#wslist .wsitem:hover > .hide, #wslist .wsitem:has(> .kbd) > .hide,
+#wslist .wsitem:focus-within > .hide { opacity: 1; }
+/* a touch screen has no hover: the buttons always show there */
+@media (hover: none) {
+  #wslist .wsitem > .star, #wslist .wsitem > .hide { opacity: 1; }
+}
 /* a hidden workspace: dimmed, with its Show button at the end */
 #wslist .wsrow.hid { align-items: center; color: var(--muted); }
 #wslist .wsrow.hid .wname { color: var(--ink2); }

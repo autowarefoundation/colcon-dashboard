@@ -44,6 +44,10 @@ class Registry:
         except (OSError, ValueError):
             self.recents = []
         self.hidden = self._load_hidden()
+        # an older server ignores the hidden list and can list a workspace again
+        hidden = {h["path"] for h in self.hidden}
+        self.recents = [r for r in self.recents
+                        if not (isinstance(r, dict) and r.get("path") in hidden)]
         self.base_url = None  # set in main(): what a click on a notification opens
         self.notify_mode = self._load_notify()
 
@@ -79,6 +83,12 @@ class Registry:
         if fav:
             self.show(ws)
         with self.lock:
+            hidden = self._hidden_entry(ws)
+            if hidden is not None:  # an unstar from a page with an old list
+                if isinstance(hidden.get("recent"), dict):
+                    hidden["recent"]["fav"] = False
+                    self._save_hidden()
+                return
             for r in self.recents:
                 if r["path"] == ws:
                     r["fav"] = bool(fav)
@@ -264,14 +274,21 @@ class Registry:
         names = self._names(ws)
         with self.lock:
             old = next((r for r in self.recents if r.get("path") in names), None)
-            path = old["path"] if old else canonical_workspace(ws)
-            if old is None and not (parse_remote_workspace(path) or os.path.isdir(path)):
+            # hidden already (a double click, a page with an old list):
+            # keep the recents entry that the first hide saved
+            prev = next((h for h in self.hidden if h["path"] in names), None)
+            if old is None and prev is not None:
+                path, old = prev["path"], prev.get("recent")
+            else:
+                path = old["path"] if old else canonical_workspace(ws)
+            if (old is None and prev is None
+                    and not (parse_remote_workspace(path) or os.path.isdir(path))):
                 return None
             names.add(path)
             self.recents = [r for r in self.recents if r.get("path") not in names]
             self.hidden = [h for h in self.hidden if h["path"] not in names]
             entry = {"path": path, "hidden_at": time.time()}
-            if old:
+            if isinstance(old, dict):
                 entry["recent"] = old
             self.hidden.insert(0, entry)
             del self.hidden[self.HIDDEN_MAX:]
@@ -281,8 +298,10 @@ class Registry:
             stopped = [self.monitors.pop(k) for k in keys]
             for name in names:
                 self.stats_cache.pop(name, None)
-            self._save()
+            # the hidden list first: a crash between the two writes then
+            # keeps the workspace in one of the lists
             self._save_hidden()
+            self._save()
         if stopped:
             # a remote monitor can wait for its connection: not in the request
             threading.Thread(target=lambda: [m.stop() for m in stopped],
@@ -301,10 +320,8 @@ class Registry:
             recent = entry.get("recent")
             if isinstance(recent, dict) and not any(
                     r.get("path") == entry["path"] for r in self.recents):
-                used = recent.get("last_used") or 0
-                at = next((i for i, r in enumerate(self.recents)
-                           if (r.get("last_used") or 0) < used), len(self.recents))
-                self.recents.insert(at, recent)
+                # at the front: at its old place, a full list cuts it at once
+                self.recents.insert(0, recent)
                 del self.recents[24:]
             self._save()
             self._save_hidden()
@@ -317,9 +334,15 @@ class Registry:
 
     def register(self, ws):
         """An explicit request for a workspace (the CLI, the picker): it
-        shows a hidden workspace again."""
+        shows a hidden workspace again, once the workspace checks out."""
+        mon = self.monitor(ws, touch=False, register_remote=True)
+        if mon is None:
+            return None
         self.show(ws)
-        return self.monitor(ws, register_remote=True)
+        mon.last_request = time.time()
+        remote = parse_remote_workspace(mon.workspace_id)
+        self.touch(mon.workspace_id, register_remote=bool(remote))
+        return mon
 
     # -- desktop notifications from the server ----------------------------
     # A page on this machine hands its bell to the server (notify.js), so
@@ -463,7 +486,36 @@ class Registry:
                 return entry["path"]
         return None
 
+    def _drop_missing(self):
+        """A recent local workspace whose directory is gone leaves the
+        list. Opening it again, or a scan that finds it, brings it back.
+        The hidden list keeps its entries: they are the user's choice."""
+        with self.lock:
+            paths = [r.get("path") for r in self.recents if isinstance(r, dict)]
+        missing = set()
+        for path in paths:
+            if not isinstance(path, str):
+                continue
+            try:
+                remote = parse_remote_workspace(path)
+            except ValueError:
+                continue
+            if not remote and not os.path.isdir(path):
+                missing.add(path)
+        if not missing:
+            return
+        with self.lock:
+            self.recents = [r for r in self.recents
+                            if not (isinstance(r, dict) and r.get("path") in missing)]
+            stopped = [self.monitors.pop(k) for k in list(self.monitors) if k[0] in missing]
+            for path in missing:
+                self.stats_cache.pop(path, None)
+            self._save()
+        for mon in stopped:
+            mon.stop()
+
     def overview(self):
+        self._drop_missing()
         with self.lock:
             recents = [dict(r) for r in self.recents]
             hidden = list(self.hidden)
