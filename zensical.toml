@@ -17,6 +17,7 @@ nav = [
   { "Home" = "index.md" },
   { "Get started" = [
     { "Install" = "install.md" },
+    { "Upgrade" = "upgrade.md" },
     { "Quick start" = "quick-start.md" },
     { "Desktop app" = "desktop-app.md" },
   ] },

@@ -21,7 +21,7 @@ Pick one way to install it. The Ubuntu PPA is the easiest on Ubuntu, and pipx wo
     colcon-dashboard --start-service
     ```
 
-    The package enables the systemd user service for every user, so the server starts at each login. The last command starts it now. The package upgrades with the usual system updates (`sudo apt upgrade`). When apt can install a newer version, the workspace picker shows a note. After an upgrade, the note offers a button that restarts the server, because the running server keeps the old code.
+    The package enables the systemd user service for every user, so the server starts at each login. The last command starts it now.
 
 === "pipx"
 
@@ -41,12 +41,6 @@ Pick one way to install it. The Ubuntu PPA is the easiest on Ubuntu, and pipx wo
 
     Then open a new terminal, so that `~/.local/bin` is on your `PATH`.
 
-    To upgrade to the newest release:
-
-    ```bash
-    pipx upgrade colcon-dashboard
-    ```
-
 === "pip"
 
     Plain pip works in a virtual environment with Python 3.8 or newer:
@@ -61,12 +55,6 @@ Pick one way to install it. The Ubuntu PPA is the easiest on Ubuntu, and pipx wo
 
     The service runs the Python of the environment that installed it. If you move or delete that environment, run `--install-service` again from the new one.
 
-    To upgrade to the newest release:
-
-    ```bash
-    ~/.venvs/colcon-dashboard/bin/pip install --upgrade colcon-dashboard
-    ```
-
 === "From a checkout"
 
     Replace the package name with the path to the repository:
@@ -77,13 +65,6 @@ Pick one way to install it. The Ubuntu PPA is the easiest on Ubuntu, and pipx wo
     colcon-dashboard --install-service
     ```
 
-    To upgrade, pull and reinstall:
-
-    ```bash
-    git -C colcon-dashboard pull
-    pipx install --force ./colcon-dashboard
-    ```
-
 The service starts the server at login and restarts it on failure.
 
 ## Make sure that it works
@@ -92,7 +73,7 @@ Open <http://localhost:8642/>. The page shows the workspace picker. Pick your wo
 
 To use the dashboard in its own window, [install it as an app](desktop-app.md) from the browser.
 
-After an upgrade, the server restarts by itself when no build runs, usually within a minute, and the open pages reload (see [restart after an upgrade](configuration.md#restart-after-an-upgrade)). Version 0.11.1 and older do not do this. After an upgrade from one of them, run `colcon-dashboard --restart-service` once.
+To move to a newer release later, see [Upgrade](upgrade.md).
 
 Without the service, `colcon-dashboard` starts the server in the terminal. It runs in the foreground until you press ++ctrl+c++.
 
