@@ -221,6 +221,14 @@ class RemoteMonitor(unittest.TestCase):
         self.assertTrue(self.monitor.stopped)
         self.assertIsNotNone(process.poll())
 
+    def test_closed_agent_never_connects_again(self):
+        agent = self.monitor.mirror.agent
+        agent.shutdown()
+        with mock.patch.object(agent, "_start") as start:
+            with self.assertRaises(RemoteError):
+                agent.request("ping")
+        start.assert_not_called()
+
     def test_remote_test_results_are_mirrored(self):
         test_id = "test_2026-11-23_13-00-00"
         test_dir = make_build(self.ws, test_id, [

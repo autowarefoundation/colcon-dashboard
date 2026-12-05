@@ -37,14 +37,18 @@ Hold the mouse over a switcher to see the full workspace path or the build id. W
 
 ## Workspace picker
 
-The workspace picker has three sections: **Starred**, **Recent**, and **Found on disk**. Each row shows the workspace name, its parent folder, and the time since the last build. A dot shows the result of the last build: green for passed, red for failed, orange for aborted. A workspace that builds now shows a progress bar.
+The workspace picker has the sections **Starred**, **Recent**, **Found on disk**, and **Hidden**. Each row shows the workspace name, its parent folder, and the time since the last build. A dot shows the result of the last build: green for passed, red for failed, orange for aborted. A workspace that builds now shows a progress bar.
 
 - Type in the box to filter the list. The arrow keys and ++enter++ open a row.
 - Paste a path and press ++enter++ to open any workspace.
 - Click the star to move a workspace to **Starred**.
+- Click the eye button of a row to hide the workspace, or press ++shift+delete++ on the highlighted row. The workspace moves to **Hidden**, and nothing on disk changes. To take it back at once, click **Undo** in the message.
+- Click the arrow of **Hidden** to list the hidden workspaces. Click **Show** to put a workspace back in its section.
 - The sort menu orders each section by the last build, the build count, or the log size.
 
 The first time the picker opens, it asks before it searches your home folder for colcon workspaces. It saves your answer and does not ask again. To change the answer, click **Scan roots…** (see [home directory scan](../configuration.md#home-directory-scan)). To search other folders too, add them as [scan roots](../configuration.md#extra-scan-roots). When three or more found workspaces share a parent folder, they fold into one row.
+
+A hidden workspace stays hidden while a page of it is open. It comes back when you click **Show**, paste its path into the picker, open it from the command line, or star it. The server keeps the hidden list in `~/.cache/colcon-dashboard/hidden.json`. When you hide a remote workspace, the dashboard also closes its SSH connection.
 
 ## Build picker
 

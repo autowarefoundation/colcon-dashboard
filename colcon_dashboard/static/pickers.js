@@ -39,6 +39,9 @@ let scanRoots = [];  // the extra_roots list as the server last reported it
 let scanSearched = [];  // the directories that the last scan searched
 let wsQuery = '';
 let wsHome = '';
+let hiddenItems = [];  // the hidden workspaces, newest first
+let hiddenOpen = false;  // the Hidden group is unfolded
+const rowActions = new WeakMap();  // a row: its hide or show action, for the keys
 const openGroups = new Set();  // expanded parent directories
 const GROUP_MIN = 3;  // this many finds in one directory fold into a group
 
@@ -51,26 +54,68 @@ const parentDir = p => p.slice(0, p.lastIndexOf('/')) || '/';
 const isRemotePath = q => /^(?:docker\+)?ssh:\/\//i.test(q);
 const looksLikePath = q => /^[/~]/.test(q) || isRemotePath(q);
 
+// A typed path registers first: that also shows a hidden workspace
+// again, which a plain page request does not.
 async function openWorkspace(path) {
   let workspace = path;
-  if (isRemotePath(path)) {
-    try {
-      const response = await fetch(`/api/register?ws=${encodeURIComponent(path)}`,
-                                   { method: 'POST' });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error);
-      workspace = result.workspace;
-    } catch (error) {
-      const status = document.createElement('div');
-      status.className = 'wsempty';
-      status.setAttribute('role', 'alert');
-      status.textContent = 'Could not register the remote workspace. Check the SSH URI.';
-      $('#wslist .wsempty')?.remove();
-      $('#wslist').prepend(status);
-      return;
-    }
+  try {
+    const response = await fetch(`/api/register?ws=${encodeURIComponent(path)}`,
+                                 { method: 'POST' });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    workspace = result.workspace;
+  } catch (error) {
+    const status = document.createElement('div');
+    status.className = 'wsempty';
+    status.setAttribute('role', 'alert');
+    status.textContent = isRemotePath(path)
+      ? 'Could not register the remote workspace. Check the SSH URI.'
+      : 'Could not open the workspace. Check that the directory exists.';
+    $('#wslist .wsempty')?.remove();
+    $('#wslist').prepend(status);
+    return;
   }
   location.search = `?ws=${encodeURIComponent(workspace)}`;
+}
+
+// Hide takes a row out of every group and into Hidden. Nothing on disk
+// changes, so the toast offers an undo instead of a question first.
+async function hideWs(w) {
+  const r = await postJson(`/api/workspaces/hide?ws=${encodeURIComponent(w.path)}`);
+  if (!r.ok) {
+    toast(`Not hidden: ${esc(r.error)}`);
+    return;
+  }
+  if (w.path === WS || r.workspace === WS) {
+    location.search = '';  // the start page: this page left the list
+    return;
+  }
+  const gone = p => p === w.path || p === r.workspace;
+  if (foundItems) foundItems = foundItems.filter(f => !gone(f.path));
+  wsItems = wsItems.filter(x => !gone(x.path));
+  hiddenItems = [{ path: r.workspace, hidden_at: Date.now() / 1000, fav: !!w.fav,
+                   exists: w.exists !== false, remote: w.remote },
+                 ...hiddenItems.filter(h => !gone(h.path))];
+  renderWsList();
+  // longer than a plain toast: the undo needs time to find
+  const t = toast(`<b>${esc(tildePath(w.path))}</b> is hidden. ` +
+                  '<button class="linkbtn tundo">Undo</button>', 'info', null, 15000);
+  t.querySelector('.tundo').onclick = () => showWs(r.workspace);
+}
+
+async function showWs(path) {
+  const r = await postJson(`/api/workspaces/show?ws=${encodeURIComponent(path)}`);
+  if (!r.ok) {
+    toast(`Not shown: ${esc(r.error)}`);
+    return;
+  }
+  hiddenItems = hiddenItems.filter(h => h.path !== r.workspace);
+  // a scan find comes back without a rescan
+  if (r.found && foundItems && !foundItems.some(f => f.path === r.found.path)) {
+    foundItems.push(r.found);
+  }
+  if ($('#wspick').hidden) return;  // the next open reads the list
+  await openWsPicker();
 }
 
 function wsRow(w, inGroup) {
@@ -115,7 +160,18 @@ function wsRow(w, inGroup) {
   star.title = w.fav ? 'unstar' : 'star';
   star.setAttribute('aria-label', `${w.fav ? 'unstar' : 'star'} ${shown}`);
   star.innerHTML = icon('star');
-  item.append(a, star);
+  const hide = document.createElement('button');
+  hide.className = 'hide';
+  hide.title = 'hide from the list';
+  hide.setAttribute('aria-label', `hide ${shown}`);
+  hide.innerHTML = icon('hide');
+  item.append(a, star, hide);
+  rowActions.set(a, () => hideWs(w));
+  hide.onclick = ev => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    hideWs(w);
+  };
   star.onclick = async ev => {
     ev.preventDefault();
     ev.stopPropagation();
@@ -256,6 +312,45 @@ function renderFound(list, found) {
   if (!wsQuery && !wsScanning && scanSearched.length) list.appendChild(scanScope());
 }
 
+// the hidden workspaces: folded under one header, unfolded for a search
+function renderHidden(list, hidden) {
+  const open = hiddenOpen || !!wsQuery;
+  let toggle = null;
+  if (!wsQuery) {
+    toggle = document.createElement('button');
+    toggle.className = 'hidfold' + (open ? ' open' : '');
+    toggle.innerHTML = icon('down');
+    toggle.title = open ? 'fold the hidden workspaces' : 'list the hidden workspaces';
+    toggle.setAttribute('aria-label', 'hidden workspaces');
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.onclick = () => {
+      hiddenOpen = !hiddenOpen;
+      renderWsList();
+    };
+  }
+  wsSection(list, `Hidden (${hidden.length})`, toggle);
+  if (!open) return;
+  for (const h of hidden) {
+    const shown = tildePath(h.path);
+    const cut = shown.lastIndexOf('/') + 1;
+    const row = document.createElement('div');
+    row.className = 'wsrow hid';
+    row.title = shown;
+    row.innerHTML =
+      `<span class="wdot ${h.exists === false ? 'missing' : 'none'}"></span>` +
+      `<span class="wname">${esc(shown.slice(cut))}</span>` +
+      `<span class="wdir">&lrm;${esc(shown.slice(0, cut))}&lrm;</span>` +
+      `<span class="wmeta">hidden ${fmtAgo(h.hidden_at)}</span>` +
+      '<button class="linkbtn show">Show</button>';
+    const show = row.querySelector('.show');
+    show.title = 'show in the list again';
+    show.setAttribute('aria-label', `show ${shown} in the list again`);
+    show.onclick = () => showWs(h.path);
+    rowActions.set(row, () => showWs(h.path));
+    list.appendChild(row);
+  }
+}
+
 export function renderWsList() {
   const list = $('#wslist');
   list.innerHTML = '';
@@ -274,13 +369,15 @@ export function renderWsList() {
     wsSection(list, 'Recent');
     recent.forEach(w => list.appendChild(wsRow(w)));
   }
-  if (q && !items.length) {
+  const hidden = hiddenItems.filter(match);
+  if (q && !items.length && !hidden.length) {
     list.innerHTML = looksLikePath(wsQuery)
       ? `<div class="wsempty">No workspace matches. Press Enter to open <b>${esc(wsQuery)}</b>.</div>`
       : '<div class="wsempty">No workspace matches.</div>';
     return;
   }
   if (!q || found.length) renderFound(list, found);
+  if (hidden.length) renderHidden(list, hidden);
 }
 
 function mergeFound() {
@@ -405,6 +502,7 @@ export async function openWsPicker() {
     scanHome = 'scan_home' in d ? d.scan_home : 'yes';
     scanRoots = d.scan_roots || [];
     wsItems = d.workspaces || [];
+    hiddenItems = d.hidden || [];
     if (foundItems) mergeFound();
     renderWsList();
     showUpdateNote(d.update);
@@ -561,10 +659,22 @@ export function initWsPicker() {
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
       ev.preventDefault();
       moveWsHighlight(ev.key === 'ArrowDown' ? 1 : -1);
+    } else if (ev.key === 'Delete' && ev.shiftKey) {
+      // hide or show the highlighted row, as Chrome drops a suggestion
+      const hit = $('#wslist .kbd');
+      const act = hit && rowActions.get(hit);
+      if (!act) return;
+      ev.preventDefault();
+      const at = [...$('#wslist').querySelectorAll('.wsrow, .wsgroup')].indexOf(hit);
+      act().then(() => {
+        const rows = [...$('#wslist').querySelectorAll('.wsrow, .wsgroup')];
+        rows[Math.min(at, rows.length - 1)]?.classList.add('kbd');
+      });
     } else if (ev.key === 'Enter') {
       const hit = $('#wslist .kbd');
       const rows = $('#wslist').querySelectorAll('a.wsrow');
-      if (hit) hit.click();
+      if (hit?.classList.contains('hid')) hit.querySelector('.show').click();
+      else if (hit) hit.click();
       else if (looksLikePath(wsQuery)) {
         openWorkspace(wsQuery);
       } else if (rows.length === 1) rows[0].click();

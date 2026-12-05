@@ -335,6 +335,131 @@ class ApiTest(unittest.TestCase):
         st, _ = self.post("/api/builds/prune?ws=ssh%3A%2F%2F")
         self.assertEqual(st, 400)
 
+    def fresh_registry(self):
+        """A registry with its own cache directory: hide and show write
+        the recents and the hidden list."""
+        cache = tempfile.mkdtemp(dir=self.tmp.name)
+        for name, value in (("CACHE_DIR", cache),
+                            ("REGISTRY_FILE", os.path.join(cache, "workspaces.json"))):
+            patch = mock.patch.object(registry_mod, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        registry = Registry()
+        patch = mock.patch.object(Handler, "registry", registry)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return registry
+
+    def workspaces(self):
+        d = json.loads(self.get("/api/workspaces")[1])
+        return [w["path"] for w in d["workspaces"]], [h["path"] for h in d["hidden"]]
+
+    def wait_stopped(self, mon):
+        deadline = time.time() + 5
+        while not mon.stopped and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(mon.stopped)
+
+    def test_hidden_workspace_leaves_the_list_and_comes_back(self):
+        registry = self.fresh_registry()
+        ws = urllib.parse.quote(self.ws, safe="")
+        self.assertEqual(self.post("/api/register?ws=" + ws)[0], 200)
+        self.post("/api/favorite?ws=" + ws + "&fav=1")
+        mon = registry.monitors[(self.ws, None)]
+        st, body = self.post("/api/workspaces/hide?ws=" + ws)
+        self.assertEqual((st, body["workspace"]), (200, self.ws))
+        self.assertEqual(self.workspaces(), ([], [self.ws]))
+        self.assertNotIn((self.ws, None), registry.monitors)
+        self.wait_stopped(mon)
+        # an open tab keeps working, and does not list the workspace again
+        self.assertNotIn("nows", json.loads(self.get("/api/state?ws=" + ws)[1]))
+        self.assertEqual(self.workspaces(), ([], [self.ws]))
+        # the hidden list survives a restart
+        self.assertEqual([h["path"] for h in Registry().hidden], [self.ws])
+        st, body = self.post("/api/workspaces/show?ws=" + ws)
+        self.assertEqual((st, body["recent"]), (200, True))
+        d = json.loads(self.get("/api/workspaces")[1])
+        self.assertEqual([(w["path"], w["fav"]) for w in d["workspaces"]], [(self.ws, True)])
+        self.assertEqual(d["hidden"], [])
+
+    def test_register_and_star_show_a_hidden_workspace(self):
+        self.fresh_registry()
+        ws = urllib.parse.quote(self.ws, safe="")
+        for action in ("/api/register?ws=", "/api/favorite?fav=1&ws="):
+            with self.subTest(action=action):
+                self.post("/api/register?ws=" + ws)
+                self.post("/api/workspaces/hide?ws=" + ws)
+                self.assertEqual(self.post(action + ws)[0], 200)
+                self.assertEqual(self.workspaces(), ([self.ws], []))
+
+    def test_hidden_scan_find_is_not_listed(self):
+        self.use_tmp_config()
+        self.fresh_registry()
+        root = os.path.join(self.tmp.name, "hide-root")
+        found = os.path.join(root, "found_ws")
+        make_build(found, BUILD_ID, [])
+        CONFIG.extra_roots = [root]
+        found_paths = lambda: [w["path"] for w in  # noqa: E731
+                               json.loads(self.get("/api/discover")[1])["workspaces"]]
+        self.assertEqual(found_paths(), [found])
+        q = urllib.parse.quote(found, safe="")
+        self.assertEqual(self.post("/api/workspaces/hide?ws=" + q)[0], 200)
+        self.assertEqual(found_paths(), [])
+        self.assertEqual(self.workspaces(), ([], [found]))
+        # back among the finds, not among the recents
+        st, body = self.post("/api/workspaces/show?ws=" + q)
+        self.assertEqual((st, body["recent"], body["found"]["path"]), (200, False, found))
+        self.assertEqual(found_paths(), [found])
+        self.assertEqual(self.workspaces(), ([], []))
+
+    def test_hide_and_show_refuse_bad_requests(self):
+        self.fresh_registry()
+        missing = urllib.parse.quote(os.path.join(self.tmp.name, "nope"), safe="")
+        ws = urllib.parse.quote(self.ws, safe="")
+        self.assertEqual(self.post("/api/workspaces/hide")[0], 400)
+        self.assertEqual(self.post("/api/workspaces/hide?ws=" + missing)[0], 400)
+        self.assertEqual(self.post("/api/workspaces/hide?ws=ssh%3A%2F%2F")[0], 400)
+        self.assertEqual(self.post("/api/workspaces/show?ws=" + ws)[0], 404)
+        evil = {"Origin": "https://evil.example"}
+        self.assertEqual(self.request("/api/workspaces/hide?ws=" + ws, "POST", evil), 403)
+        self.assertEqual(self.workspaces(), ([], []))
+
+    def test_hidden_remote_closes_its_connection_and_stays_closed(self):
+        registry = self.fresh_registry()
+        remote = "ssh://hide.example/workspace"
+        query = "?ws=" + urllib.parse.quote(remote, safe="")
+        with mock.patch("colcon_dashboard.registry.RemoteBuildMonitor.run"), \
+                mock.patch("colcon_dashboard.remote.os.path.expanduser",
+                           return_value=self.tmp.name):
+            self.assertEqual(self.post("/api/register" + query)[0], 200)
+            self.get("/api/state" + query + "&build=" + BUILD_ID)
+            live = registry.monitors[(remote, None)]
+            pinned = registry.monitors[(remote, BUILD_ID)]
+            with mock.patch.object(live.mirror.agent, "shutdown") as shutdown:
+                self.assertEqual(self.post("/api/workspaces/hide" + query)[0], 200)
+                self.wait_stopped(live)
+                self.assertTrue(pinned.stopped)
+                shutdown.assert_called_once()
+            self.assertEqual(registry.monitors, {})
+            self.assertTrue(json.loads(self.get("/api/state" + query)[1])["nows"])
+            # a restart does not connect again
+            Registry().restore_remote_workspaces()
+            self.assertEqual(registry.monitors, {})
+            self.assertEqual(self.post("/api/workspaces/show" + query)[0], 200)
+            self.assertIn((remote, None), registry.monitors)
+            self.assertEqual(self.workspaces(), ([remote], []))
+
+    def test_hidden_workspace_sends_no_notifications(self):
+        from colcon_dashboard import notify
+        registry = self.fresh_registry()
+        registry.set_notify_mode("on")
+        self.post("/api/register?ws=" + urllib.parse.quote(self.ws, safe=""))
+        registry.hide(self.ws)
+        with mock.patch.object(notify, "available", return_value=True), \
+                mock.patch.object(notify, "send") as send:
+            registry._build_event(self.ws, "failed", {"name": "a"})
+        send.assert_not_called()
+
     def use_tmp_config(self):
         saved = (CONFIG.path, CONFIG.exists, CONFIG.extra_roots,
                  CONFIG.scan_home)

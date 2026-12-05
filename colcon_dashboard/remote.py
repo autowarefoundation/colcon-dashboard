@@ -146,6 +146,7 @@ class SSHAgent:
         self.last_error = None
         self.retry_at = 0
         self.backoff = 1
+        self.closed = False  # after shutdown(): never connect again
         self._stdout = bytearray()
         self._stderr = b""
 
@@ -274,6 +275,8 @@ class SSHAgent:
 
     def request(self, op, **params):
         with self.lock:
+            if self.closed:
+                raise RemoteError("the remote workspace was closed")
             if time.monotonic() < self.retry_at:
                 raise RemoteError(self.last_error or "SSH reconnect pending")
             try:
@@ -303,6 +306,7 @@ class SSHAgent:
 
     def shutdown(self):
         with self.lock:
+            self.closed = True
             self.close()
 
 

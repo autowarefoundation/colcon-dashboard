@@ -43,6 +43,7 @@ class Registry:
                 self.recents = json.load(f)
         except (OSError, ValueError):
             self.recents = []
+        self.hidden = self._load_hidden()
         self.base_url = None  # set in main(): what a click on a notification opens
         self.notify_mode = self._load_notify()
 
@@ -56,6 +57,8 @@ class Registry:
 
     def touch(self, ws, register_remote=False):
         with self.lock:
+            if self._hidden_entry(ws):
+                return  # only an explicit action shows it again
             head = self.recents[0] if self.recents else None
             if head and head["path"] == ws and \
                     (not register_remote or head.get("remote_registered")) and \
@@ -73,6 +76,8 @@ class Registry:
             self._save()
 
     def set_favorite(self, ws, fav):
+        if fav:
+            self.show(ws)
         with self.lock:
             for r in self.recents:
                 if r["path"] == ws:
@@ -180,11 +185,14 @@ class Registry:
     PINNED_IDLE = 600  # seconds without a request before a pinned monitor stops
 
     def _take_idle_pinned(self):
-        """Detach idle pinned monitors under self.lock for the caller to stop."""
+        """Detach idle pinned monitors under self.lock for the caller to stop.
+        A page of a hidden workspace starts its live monitor again: that
+        monitor goes the same way when the page closes."""
         now = time.time()
         idle = []
         for key, mon in list(self.monitors.items()):
-            if key[1] is not None and now - mon.last_request > self.PINNED_IDLE:
+            pinned = key[1] is not None or self._hidden_entry(key[0])
+            if pinned and now - mon.last_request > self.PINNED_IDLE:
                 del self.monitors[key]
                 idle.append(mon)
         return idle
@@ -201,6 +209,117 @@ class Registry:
         if mon is not None:
             mon.stop()  # its scan thread ends on the next tick
         return mon is not None
+
+    # -- hidden workspaces --------------------------------------------------
+    # A hidden workspace leaves the recents and the scan finds, and keeps
+    # its recents entry (star, remote registration) for the way back. A
+    # page request does not show it again, because an open tab of the
+    # workspace asks every second. Only register, star, or show do.
+
+    HIDDEN_MAX = 200
+
+    @staticmethod
+    def _hidden_file():
+        return os.path.join(CACHE_DIR, "hidden.json")
+
+    def _load_hidden(self):
+        try:
+            with open(self._hidden_file()) as f:
+                hidden = json.load(f)
+        except (OSError, ValueError):
+            return []
+        if not isinstance(hidden, list):
+            return []
+        return [h for h in hidden
+                if isinstance(h, dict) and isinstance(h.get("path"), str)]
+
+    def _save_hidden(self):
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            with open(self._hidden_file(), "w") as f:
+                json.dump(self.hidden, f)
+        except OSError:
+            pass
+
+    def _hidden_entry(self, ws):
+        return next((h for h in self.hidden if h["path"] == ws), None)
+
+    def hidden_paths(self):
+        with self.lock:
+            return {h["path"] for h in self.hidden}
+
+    @staticmethod
+    def _names(ws):
+        """The path as given and its canonical form: a recents entry keeps
+        the path of the time when it was stored."""
+        try:
+            return {ws, canonical_workspace(ws)}
+        except (OSError, ValueError, TypeError):
+            return {ws}
+
+    def hide(self, ws):
+        """Move a workspace to the hidden list and stop its monitors.
+        Returns the hidden path, or None for a path that is neither a
+        recent workspace nor a directory."""
+        names = self._names(ws)
+        with self.lock:
+            old = next((r for r in self.recents if r.get("path") in names), None)
+            path = old["path"] if old else canonical_workspace(ws)
+            if old is None and not (parse_remote_workspace(path) or os.path.isdir(path)):
+                return None
+            names.add(path)
+            self.recents = [r for r in self.recents if r.get("path") not in names]
+            self.hidden = [h for h in self.hidden if h["path"] not in names]
+            entry = {"path": path, "hidden_at": time.time()}
+            if old:
+                entry["recent"] = old
+            self.hidden.insert(0, entry)
+            del self.hidden[self.HIDDEN_MAX:]
+            keys = [k for k in self.monitors if k[0] in names]
+            # pinned first: the live monitor of a remote owns the connection
+            keys.sort(key=lambda k: k[1] is None)
+            stopped = [self.monitors.pop(k) for k in keys]
+            for name in names:
+                self.stats_cache.pop(name, None)
+            self._save()
+            self._save_hidden()
+        if stopped:
+            # a remote monitor can wait for its connection: not in the request
+            threading.Thread(target=lambda: [m.stop() for m in stopped],
+                             daemon=True).start()
+        return path
+
+    def show(self, ws):
+        """Take a workspace off the hidden list and put its recents entry
+        back. Returns the entry of the hidden list, or None."""
+        names = self._names(ws)
+        with self.lock:
+            entry = next((h for h in self.hidden if h["path"] in names), None)
+            if entry is None:
+                return None
+            self.hidden.remove(entry)
+            recent = entry.get("recent")
+            if isinstance(recent, dict) and not any(
+                    r.get("path") == entry["path"] for r in self.recents):
+                used = recent.get("last_used") or 0
+                at = next((i for i, r in enumerate(self.recents)
+                           if (r.get("last_used") or 0) < used), len(self.recents))
+                self.recents.insert(at, recent)
+                del self.recents[24:]
+            self._save()
+            self._save_hidden()
+        if isinstance(recent, dict):
+            if recent.get("remote_registered"):
+                self.monitor(entry["path"], touch=False, register_remote=True)
+            elif self.notifying():
+                self.monitor(entry["path"], touch=False)  # as watch_recents does
+        return entry
+
+    def register(self, ws):
+        """An explicit request for a workspace (the CLI, the picker): it
+        shows a hidden workspace again."""
+        self.show(ws)
+        return self.monitor(ws, register_remote=True)
 
     # -- desktop notifications from the server ----------------------------
     # A page on this machine hands its bell to the server (notify.js), so
@@ -252,6 +371,9 @@ class Registry:
     def _build_event(self, ws, kind, data):
         if not self.notifying() or not notify.available():
             return
+        with self.lock:
+            if self._hidden_entry(ws):
+                return
         name = os.path.basename(ws) or "colcon"
         if kind == "failed":
             title, body = f"✗ {data['name']} failed", f"the first failure in {name}"
@@ -344,6 +466,7 @@ class Registry:
     def overview(self):
         with self.lock:
             recents = [dict(r) for r in self.recents]
+            hidden = list(self.hidden)
             monitors = dict(self.monitors)
         out = []
         for r in recents:
@@ -377,7 +500,22 @@ class Registry:
         # building right now first, then favorites, then the recently used
         out.sort(key=lambda e: (not e.get("active"), not e["fav"],
                                 -(e.get("last_used") or 0)))
-        return {"workspaces": out}
+        return {"workspaces": out, "hidden": [self._hidden_info(h) for h in hidden]}
+
+    @staticmethod
+    def _hidden_info(h):
+        try:
+            remote = parse_remote_workspace(h["path"])
+        except ValueError:
+            remote = None
+        recent = h.get("recent") if isinstance(h.get("recent"), dict) else {}
+        info = {"path": h["path"], "hidden_at": h.get("hidden_at"),
+                "fav": bool(recent.get("fav")),
+                "exists": True if remote else os.path.isdir(h["path"])}
+        if remote:
+            info["remote"] = {"scheme": remote.scheme, "host": remote.host,
+                              "container": remote.container, "path": remote.path}
+        return info
 
 
 PYPI_URL = "https://pypi.org/pypi/colcon-dashboard/json"

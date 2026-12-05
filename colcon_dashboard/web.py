@@ -176,12 +176,32 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _monitor(self, q, register_remote=False):
+    def _hide_workspace(self, q, hide):
+        ws = q.get("ws", [None])[0]
+        if not ws:
+            return self._send(400, json.dumps({"error": "no workspace"}))
+        try:
+            if hide:
+                path = self.registry.hide(ws)
+                if path is None:
+                    return self._send(400, json.dumps({"error": "not a workspace"}))
+                return self._send(200, json.dumps({"ok": True, "workspace": path}))
+            entry = self.registry.show(ws)
+        except ValueError:
+            return self._send(400, json.dumps({"error": "bad workspace"}))
+        if entry is None:
+            return self._send(404, json.dumps({"error": "not hidden"}))
+        out = {"ok": True, "workspace": entry["path"], "recent": "recent" in entry}
+        if "recent" not in entry and os.path.isdir(entry["path"]):
+            # back among the scan finds: the page has no rescan to wait for
+            out["found"] = {"path": entry["path"], **self.registry.stats(entry["path"])}
+        return self._send(200, json.dumps(out))
+
+    def _monitor(self, q):
         ws = q.get("ws", [None])[0]
         if not ws:
             return None
-        return self.registry.monitor(ws, q.get("build", [None])[0],
-                                     register_remote=register_remote)
+        return self.registry.monitor(ws, q.get("build", [None])[0])
 
     def do_POST(self):
         if not self._trusted(post=True):
@@ -226,7 +246,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/notify/test":
             return self._send(200, json.dumps({"ok": self.registry.test_notify()}))
         if path == "/api/register":
-            mon = self._monitor(q, register_remote=True)
+            ws = q.get("ws", [None])[0]
+            mon = self.registry.register(ws) if ws else None
             if mon is None:
                 return self._send(400, json.dumps({"error": "not a directory"}))
             return self._send(200, json.dumps(
@@ -242,6 +263,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, json.dumps({"error": "bad workspace"}))
             self.registry.set_favorite(ws, fav)
             return self._send(200, json.dumps({"ok": True}))
+        if path in ("/api/workspaces/hide", "/api/workspaces/show"):
+            return self._hide_workspace(q, path.endswith("/hide"))
         if path == "/api/scan-roots/set":
             return self._set_scan_roots(q)
         if path == "/api/scan-home/set":
@@ -458,8 +481,10 @@ class Handler(BaseHTTPRequestHandler):
             # the home directory only after the user said yes to it
             home = CONFIG.scan_home == "yes"
             roots = list(CONFIG.extra_roots)
+            hidden = self.registry.hidden_paths()
             found = [{"path": p, **self.registry.stats(p)}
-                     for p in discover_all(roots, home=home)]
+                     for p in discover_all(roots, home=home)
+                     if p not in hidden and os.path.realpath(p) not in hidden]
             found.sort(key=lambda w: -(w.get("builds") or 0))  # by use
             searched = ([os.path.expanduser("~")] if home else []) + roots
             return self._send(200, json.dumps(
