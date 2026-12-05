@@ -1535,18 +1535,30 @@ button.primary:active {
 #wslist .wsrow.hid { align-items: center; color: var(--muted); }
 #wslist .wsrow.hid .wname { color: var(--ink2); }
 #wslist .wsrow.hid .show { flex: none; }
-.wssec .hidfold {
+/* a section header folds its section: the whole line is the button */
+.wssec .wsfold {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  margin: -4px -6px;
+  padding: 4px 6px;
+  border: none;
+  border-radius: var(--r-s);
   background: none;
   box-shadow: none;
-  border: none;
-  padding: 0 2px;
-  font-size: var(--fs-m);
-  color: var(--muted);
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-align: left;
+  color: inherit;
   cursor: pointer;
 }
-.wssec .hidfold:hover { color: var(--ink); }
-.wssec .hidfold .ic { transition: transform 0.12s; }
-.wssec .hidfold.open .ic { transform: rotate(180deg); }
+.wssec .wsfold:hover { background: var(--grid); color: var(--ink); }
+.wssec .wsfold .ic { flex: none; width: 16px; height: 16px; transform: rotate(-90deg); transition: transform 0.12s; }
+.wssec .wsfold.open .ic { transform: none; }
+.wssec:has(> .wsfold) { align-items: center; gap: 10px; }
 #wslist .wsgroup { cursor: pointer; color: var(--ink); }
 #wslist .wsgroup .caret { flex: none; width: 8px; font-size: var(--fs-2xs); color: var(--muted); transition: transform 0.12s; }
 #wslist .wsgroup.open .caret { transform: rotate(90deg); }

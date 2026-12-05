@@ -18,7 +18,7 @@ The page shows "no colcon build logs found under …/log" when the workspace has
 
 The picker scans the [scan roots](configuration.md#extra-scan-roots), and your home directory if you allowed it. The scan goes four directory levels down. It skips hidden directories and symbolic links.
 
-- If you hid the workspace, click the arrow of **Hidden** in the picker. Then click **Show**.
+- If you hid the workspace, click the **Hidden** header in the picker to unfold it. Then click **Show**.
 - Paste the path of the workspace into the box of the picker, and press Enter.
 - If the picker does not scan your home directory, click "Scan roots…" in the picker and set the check box on the row of your home directory.
 - Or add the parent directory of the workspace as a scan root: click "Scan roots…" in the picker.

@@ -43,7 +43,8 @@ The workspace picker has the sections **Starred**, **Recent**, **Found on disk**
 - Paste a path and press ++enter++ to open any workspace.
 - Click the star to move a workspace to **Starred**.
 - Click the eye button of a row to hide the workspace, or press ++shift+delete++ on the highlighted row. The workspace moves to **Hidden**, and nothing on disk changes. To take it back at once, click **Undo** in the message.
-- Click the arrow of **Hidden** to list the hidden workspaces. Click **Show** to put a workspace back in its section.
+- Click a section header to fold or unfold the section. The picker remembers the folded sections. **Hidden** starts folded.
+- Click **Show** on a hidden workspace to put it back in its section.
 - The sort menu orders each section by the last build, the build count, or the log size.
 
 The first time the picker opens, it asks before it searches your home folder for colcon workspaces. It saves your answer and does not ask again. To change the answer, click **Scan roots…** (see [home directory scan](../configuration.md#home-directory-scan)). To search other folders too, add them as [scan roots](../configuration.md#extra-scan-roots). When three or more found workspaces share a parent folder, they fold into one row.

@@ -40,7 +40,11 @@ let scanSearched = [];  // the directories that the last scan searched
 let wsQuery = '';
 let wsHome = '';
 let hiddenItems = [];  // the hidden workspaces, newest first
-let hiddenOpen = false;  // the Hidden group is unfolded
+// the folded sections of the picker: starred, recent, found, hidden
+const foldedSecs = new Set((() => {
+  try { return JSON.parse(localStorage.getItem('cmc-wsfold')) || ['hidden']; }
+  catch (e) { return ['hidden']; }
+})());
 const rowActions = new WeakMap();  // a row: its hide or show action, for the keys
 const openGroups = new Set();  // expanded parent directories
 const GROUP_MIN = 3;  // this many finds in one directory fold into a group
@@ -184,12 +188,29 @@ function wsRow(w, inGroup) {
   return item;
 }
 
-function wsSection(list, title, extra) {
+// A section header. With a key, the whole line folds and unfolds the
+// section, and the answer is whether the section is open. A search
+// shows every section open, so its headers do not fold.
+function wsSection(list, title, extra, key) {
   const h = document.createElement('div');
   h.className = 'wssec';
-  h.innerHTML = `<span>${title}</span>`;
+  const open = !key || !!wsQuery || !foldedSecs.has(key);
+  if (key && !wsQuery) {
+    const fold = document.createElement('button');
+    fold.className = 'wsfold' + (open ? ' open' : '');
+    fold.title = open ? 'fold this section' : 'unfold this section';
+    fold.setAttribute('aria-expanded', String(open));
+    fold.innerHTML = `${icon('down')}<span>${title}</span>`;
+    fold.onclick = () => {
+      if (open) foldedSecs.add(key); else foldedSecs.delete(key);
+      localStorage.setItem('cmc-wsfold', JSON.stringify([...foldedSecs]));
+      renderWsList();
+    };
+    h.appendChild(fold);
+  } else h.innerHTML = `<span>${title}</span>`;
   if (extra) h.appendChild(extra);
   list.appendChild(h);
+  return open;
 }
 
 // the picker scans by itself only where the user allowed it
@@ -257,8 +278,7 @@ function scanScope() {
 function renderFound(list, found) {
   if (scanHome === 'ask' && !wsQuery) list.appendChild(scanCard());
   if (!canScan()) {
-    if (scanHome === 'no' && !wsQuery) {
-      wsSection(list, 'Found on disk');
+    if (scanHome === 'no' && !wsQuery && wsSection(list, 'Found on disk', null, 'found')) {
       list.appendChild(scanOffRow());
     }
     return;
@@ -268,7 +288,8 @@ function renderFound(list, found) {
   rescan.textContent = wsScanning ? 'Scanning…' : 'Rescan';
   rescan.disabled = wsScanning;
   rescan.onclick = scanWs;
-  wsSection(list, `Found on disk${found.length ? ` (${found.length})` : ''}`, rescan);
+  if (!wsSection(list, `Found on disk${found.length ? ` (${found.length})` : ''}`,
+                 rescan, 'found')) return;
   const byDir = new Map();
   for (const w of found) {
     const d = parentDir(w.path);
@@ -312,24 +333,9 @@ function renderFound(list, found) {
   if (!wsQuery && !wsScanning && scanSearched.length) list.appendChild(scanScope());
 }
 
-// the hidden workspaces: folded under one header, unfolded for a search
+// the hidden workspaces: folded until the user unfolds them
 function renderHidden(list, hidden) {
-  const open = hiddenOpen || !!wsQuery;
-  let toggle = null;
-  if (!wsQuery) {
-    toggle = document.createElement('button');
-    toggle.className = 'hidfold' + (open ? ' open' : '');
-    toggle.innerHTML = icon('down');
-    toggle.title = open ? 'fold the hidden workspaces' : 'list the hidden workspaces';
-    toggle.setAttribute('aria-label', 'hidden workspaces');
-    toggle.setAttribute('aria-expanded', String(open));
-    toggle.onclick = () => {
-      hiddenOpen = !hiddenOpen;
-      renderWsList();
-    };
-  }
-  wsSection(list, `Hidden (${hidden.length})`, toggle);
-  if (!open) return;
+  if (!wsSection(list, `Hidden (${hidden.length})`, null, 'hidden')) return;
   for (const h of hidden) {
     const shown = tildePath(h.path);
     const cut = shown.lastIndexOf('/') + 1;
@@ -361,12 +367,10 @@ export function renderWsList() {
   const starred = items.filter(w => w.fav);
   const recent = items.filter(w => !w.fav && !w.found);
   const found = items.filter(w => !w.fav && w.found);
-  if (starred.length) {
-    wsSection(list, 'Starred');
+  if (starred.length && wsSection(list, `Starred (${starred.length})`, null, 'starred')) {
     starred.forEach(w => list.appendChild(wsRow(w)));
   }
-  if (recent.length) {
-    wsSection(list, 'Recent');
+  if (recent.length && wsSection(list, `Recent (${recent.length})`, null, 'recent')) {
     recent.forEach(w => list.appendChild(wsRow(w)));
   }
   const hidden = hiddenItems.filter(match);
