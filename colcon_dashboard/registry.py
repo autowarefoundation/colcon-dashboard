@@ -19,6 +19,8 @@ from . import __version__, browser, notify
 from .config import CONFIG
 from .events import BUILD_DIR_RE, parse_build_id_time, run_start_time
 from .monitor import BuildMonitor
+from .remote import (RemoteBuildMonitor, RemoteError, canonical_workspace,
+                     parse_remote_workspace)
 
 CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache",
                          "colcon-dashboard")
@@ -52,10 +54,11 @@ class Registry:
         except OSError:
             pass
 
-    def touch(self, ws):
+    def touch(self, ws, register_remote=False):
         with self.lock:
             head = self.recents[0] if self.recents else None
             if head and head["path"] == ws and \
+                    (not register_remote or head.get("remote_registered")) and \
                     time.time() - head["last_used"] < 60:
                 return
             old = next((r for r in self.recents if r["path"] == ws), None)
@@ -63,6 +66,8 @@ class Registry:
             entry = {"path": ws, "last_used": time.time()}
             if old and old.get("fav"):
                 entry["fav"] = True
+            if register_remote or (old and old.get("remote_registered")):
+                entry["remote_registered"] = True
             self.recents.insert(0, entry)
             del self.recents[24:]
             self._save()
@@ -123,43 +128,66 @@ class Registry:
         self.stats_cache[ws] = (now, out)
         return out
 
-    def monitor(self, ws, build=None, touch=True):
+    def monitor(self, ws, build=None, touch=True, register_remote=False):
+        remote = None
         try:
-            ws = os.path.realpath(os.path.expanduser(ws))
-        except (OSError, ValueError):
+            remote = parse_remote_workspace(ws)
+            ws = remote.uri if remote else canonical_workspace(ws)
+        except (OSError, ValueError, TypeError):
             return None
-        if not os.path.isdir(ws):
+        if remote is None and not os.path.isdir(ws):
             return None
         if build and not BUILD_DIR_RE.fullmatch(build):
             return None
         key = (ws, build)
+        live_key = (ws, None)
         with self.lock:
-            self._stop_idle_pinned()
+            idle = self._take_idle_pinned()
             mon = self.monitors.get(key)
-            if mon is None:
+            if remote:
+                live = self.monitors.get(live_key)
+                if live is None and register_remote:
+                    try:
+                        live = RemoteBuildMonitor(remote, self.log_base)
+                    except (OSError, RemoteError):
+                        pass
+                    else:
+                        self._start_monitor(live_key, live)
+                if live is not None and mon is None:
+                    mon = live if build is None else RemoteBuildMonitor(
+                        remote, self.log_base, pin_build=build, mirror=live.mirror)
+                    if build is not None:
+                        self._start_monitor(key, mon)
+            elif mon is None:
                 mon = BuildMonitor(ws, self.log_base, pin_build=build)
-                if build is None:
-                    mon.on_prune = (lambda deleted, ws=ws:
-                                    self._auto_pruned(ws, deleted))
-                    mon.on_event = (lambda kind, data, ws=ws:
-                                    self._build_event(ws, kind, data))
-                self.monitors[key] = mon
-                threading.Thread(target=mon.run, daemon=True).start()
-        if touch:
-            self.touch(ws)
+                self._start_monitor(key, mon)
+            if mon is not None and touch:
+                mon.last_request = time.time()
+        for old in idle:
+            old.stop()
+        if mon is not None and touch:
+            self.touch(ws, register_remote=bool(remote and register_remote))
         return mon
+
+    def _start_monitor(self, key, mon):
+        ws, build = key
+        if build is None:
+            mon.on_prune = lambda deleted: self._auto_pruned(ws, deleted)
+            mon.on_event = lambda kind, data: self._build_event(ws, kind, data)
+        self.monitors[key] = mon
+        threading.Thread(target=mon.run, daemon=True).start()
 
     PINNED_IDLE = 600  # seconds without a request before a pinned monitor stops
 
-    def _stop_idle_pinned(self):
-        """A monitor for an old build (opened from the build picker) keeps a
-        thread and a log buffer. Stop it when nobody asked for it for a
-        while; the next request starts a fresh one. Call with self.lock."""
+    def _take_idle_pinned(self):
+        """Detach idle pinned monitors under self.lock for the caller to stop."""
         now = time.time()
+        idle = []
         for key, mon in list(self.monitors.items()):
             if key[1] is not None and now - mon.last_request > self.PINNED_IDLE:
                 del self.monitors[key]
-                mon.stopped = True
+                idle.append(mon)
+        return idle
 
     def _auto_pruned(self, ws, deleted):
         """After a monitor auto-prunes: mirror the manual-prune cleanup."""
@@ -171,7 +199,7 @@ class Registry:
         with self.lock:
             mon = self.monitors.pop((ws, build), None)
         if mon is not None:
-            mon.stopped = True  # its scan thread ends on the next tick
+            mon.stop()  # its scan thread ends on the next tick
         return mon is not None
 
     # -- desktop notifications from the server ----------------------------
@@ -208,12 +236,18 @@ class Registry:
     def notifying(self):
         return self.notify_mode in ("on", "sound")
 
+    def restore_remote_workspaces(self):
+        for entry in list(self.recents):
+            if entry.get("remote_registered"):
+                self.monitor(entry.get("path"), touch=False, register_remote=True)
+
     def watch_recents(self):
         """Watch every recent workspace, also with no page open: auto-prune,
         the [notify] command, and the desktop notifications need it."""
         for entry in list(self.recents):
-            if os.path.isdir(entry.get("path", "")):
-                self.monitor(entry["path"], touch=False)
+            path = entry.get("path", "")
+            if path:
+                self.monitor(path, touch=False)
 
     def _build_event(self, ws, kind, data):
         if not self.notifying() or not notify.available():
@@ -261,8 +295,9 @@ class Registry:
                 return True
             if not w["build_id"]:
                 continue
-            log = os.path.join(w["path"], self.log_base, w["build_id"],
-                               "events.log")
+            if parse_remote_workspace(w["path"]):
+                continue
+            log = os.path.join(w["path"], self.log_base, w["build_id"], "events.log")
             try:
                 if now - os.stat(log).st_mtime < grace:
                     return True
@@ -294,8 +329,15 @@ class Registry:
         Every page request with a workspace moves it to the front."""
         with self.lock:
             recents = list(self.recents)
+            monitors = self.monitors.copy()
         for entry in recents:
-            if os.path.isdir(entry.get("path", "")):
+            path = entry.get("path", "")
+            try:
+                remote = parse_remote_workspace(path)
+            except ValueError:
+                continue
+            if ((remote and (remote.uri, None) in monitors)
+                    or (not remote and os.path.isdir(path))):
                 return entry["path"]
         return None
 
@@ -305,10 +347,20 @@ class Registry:
             monitors = dict(self.monitors)
         out = []
         for r in recents:
+            try:
+                remote = parse_remote_workspace(r["path"])
+            except ValueError:
+                remote = None
             entry = {"path": r["path"], "last_used": r.get("last_used"),
                      "fav": bool(r.get("fav")),
-                     "exists": os.path.isdir(r["path"])}
-            if entry["exists"]:
+                     "exists": True if remote else os.path.isdir(r["path"])}
+            if remote:
+                entry["remote"] = {
+                    "scheme": remote.scheme, "host": remote.host,
+                    "container": remote.container, "path": remote.path,
+                }
+                entry["registered"] = (remote.uri, None) in monitors
+            elif entry["exists"]:
                 entry.update(self.stats(r["path"]))
             mon = monitors.get((r["path"], None))
             if mon is not None:

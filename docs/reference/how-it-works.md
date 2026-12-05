@@ -13,8 +13,11 @@ The graph shows direct edges, not the full closure. The server computes the tran
 
 Per-package logs come from `log/<build>/<package>/`. The server serves them incrementally by byte offset, so an open pane costs one small request per second.
 
+For an `ssh://` or `docker+ssh://` workspace, the live view and pinned builds share one OpenSSH connection and one local cache. A temporary Python agent exposes read-only file and system operations for the selected workspace. The cache holds package metadata, events, and test results for finished jobs. Large package logs stay remote and are read by byte offset. The server reconnects after a dropped connection.
+
 ## Limits
 
 - One server per machine, and a lock enforces it. It serves any number of workspaces.
 - A page follows the latest build of its workspace, unless its address pins an older one. Finished builds stay readable until their logs get deleted.
 - The server trusts the local workspace. Do not expose the port to an untrusted network.
+- Remote workspaces require non-interactive OpenSSH authentication and Python 3.8 or newer on the target. They are read-only.

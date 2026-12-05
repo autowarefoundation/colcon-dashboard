@@ -35,6 +35,7 @@ from urllib.parse import quote
 from . import __version__
 from .config import CONFIG, write_template
 from .monitor import prune_builds
+from .remote import canonical_workspace, parse_remote_workspace
 from .registry import (CACHE_DIR, GLOBAL_PORT, Registry, SERVER_FILE,
                        auto_restart_on, watch_upgrade)
 from .service import (SERVICE, reload_if_unseen, sync_menu_entry, systemctl, unit_known,
@@ -139,7 +140,14 @@ def fmt_bytes(n):
 
 
 def resolve_workspace(arg):
-    workspace = os.path.realpath(arg or ".")
+    value = arg or "."
+    try:
+        remote = parse_remote_workspace(value)
+    except ValueError as exc:
+        raise SystemExit(f"invalid remote workspace: {exc}") from exc
+    if remote:
+        return remote.uri
+    workspace = canonical_workspace(value)
     if not os.path.isdir(workspace):
         raise SystemExit(f"not a directory: {workspace}")
     return workspace
@@ -285,6 +293,8 @@ def show_status(info, workspace):
 
 
 def prune_cmd(info, alive, workspace, keep, log_base):
+    if parse_remote_workspace(workspace):
+        raise SystemExit("remote workspaces are read-only; prune is unavailable")
     keep = max(1, keep)
     if alive:
         # use the API only when the server confirms it watches the same
@@ -549,9 +559,10 @@ def main():
     Handler.on_stop = lambda: [s.shutdown() for s in servers]
     for extra in servers[1:]:
         threading.Thread(target=extra.serve_forever, daemon=True).start()
-    if workspace:
-        registry.monitor(workspace)
     registry.base_url = server_url({"host": host, "port": port})
+    registry.restore_remote_workspaces()
+    if workspace:
+        registry.monitor(workspace, register_remote=True)
     if ((CONFIG.auto_prune_keep and CONFIG.auto_prune_keep >= 1) or CONFIG.notify_command
             or registry.notifying()):
         # the headless service must watch builds to auto-prune them, to

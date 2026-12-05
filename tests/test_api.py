@@ -294,6 +294,47 @@ class ApiTest(unittest.TestCase):
                           + "&build=../../etc")
         self.assertEqual(st, 400)
 
+    def test_remote_workspaces_are_read_only(self):
+        remote = urllib.parse.quote(
+            "ssh://payload/home/q/ros2ws", safe="")
+        st, result = self.post(
+            "/api/builds/prune?ws=" + remote + "&keep=3")
+        self.assertEqual(st, 400)
+        self.assertFalse(result["ok"])
+        self.assertIn("read-only", result["error"])
+
+    def test_get_requires_explicit_remote_registration_and_pins_share_the_mirror(self):
+        registry = Registry()
+        remote = "ssh://explicit.example/workspace"
+        registry.recents = [{"path": remote, "last_used": 1}]
+        encoded = urllib.parse.quote(remote, safe="")
+        query = "?ws=" + encoded
+        with mock.patch.object(Handler, "registry", registry), mock.patch(
+                "colcon_dashboard.registry.RemoteBuildMonitor.run"):
+            _, body, _ = self.get("/api/state" + query)
+            self.assertTrue(json.loads(body)["nows"])
+            self.assertEqual(registry.monitors, {})
+            self.assertEqual(self.request(
+                "/api/register" + query, method="POST",
+                headers={"Origin": "https://foreign.example"}), 403)
+            self.assertEqual(registry.monitors, {})
+            with mock.patch("colcon_dashboard.remote.os.path.expanduser",
+                            return_value=self.tmp.name):
+                self.assertEqual(self.post("/api/register" + query)[0], 200)
+            self.get("/api/state" + query + "&build=" + BUILD_ID)
+            live = registry.monitors[(remote, None)]
+            pinned = registry.monitors[(remote, BUILD_ID)]
+            self.assertIs(live.mirror, pinned.mirror)
+            with mock.patch.object(live.mirror.agent, "shutdown") as shutdown:
+                pinned.last_request = 0
+                self.get("/api/state" + query)
+                self.assertTrue(pinned.stopped)
+                shutdown.assert_not_called()
+
+    def test_manage_builds_rejects_invalid_remote_uri(self):
+        st, _ = self.post("/api/builds/prune?ws=ssh%3A%2F%2F")
+        self.assertEqual(st, 400)
+
     def use_tmp_config(self):
         saved = (CONFIG.path, CONFIG.exists, CONFIG.extra_roots,
                  CONFIG.scan_home)

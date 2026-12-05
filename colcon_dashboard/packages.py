@@ -21,6 +21,9 @@ class PackageIndex:
     """All packages found under the workspace's base paths, with direct deps."""
 
     PRUNE_NAMES = {"build", "install", "log", "node_modules", "__pycache__"}
+    MAX_DEPTH = 14
+    PACKAGE_FILE = "package.xml"
+    IGNORE_FILE = "COLCON_IGNORE"
 
     def __init__(self, workspace):
         self.workspace = workspace
@@ -44,19 +47,19 @@ class PackageIndex:
             for dirpath, dirnames, filenames in os.walk(root):
                 rel = os.path.relpath(dirpath, self.workspace)
                 depth = 0 if rel == "." else rel.count(os.sep) + 1
-                if depth > 14:
+                if depth > self.MAX_DEPTH:
                     dirnames[:] = []
                     continue
                 dirnames[:] = [
                     d for d in dirnames
                     if not d.startswith(".") and d not in self.PRUNE_NAMES
                 ]
-                if "COLCON_IGNORE" in filenames:
+                if self.IGNORE_FILE in filenames:
                     dirnames[:] = []
                     continue
-                if "package.xml" not in filenames:
+                if self.PACKAGE_FILE not in filenames:
                     continue
-                info = self._parse_package_xml(os.path.join(dirpath, "package.xml"))
+                info = self._parse_package_xml(os.path.join(dirpath, self.PACKAGE_FILE))
                 if info:
                     name, deps, build_type = info
                     if name not in pkgs:
@@ -186,16 +189,17 @@ def parse_crawl_paths(logger_path):
     return []
 
 
-def split_foreign(workspace, path):
+def split_foreign(workspace, path, is_dir=os.path.isdir):
     """Split an absolute path from another machine into the workspace
     path of that machine and the part that exists in workspace here:
     ("/ws", "src") for /ws/src from a container that mounts this
     workspace at /ws. Drops leading parts of path until the rest exists
     in workspace, down to the workspace itself."""
     parts = os.path.normpath(path).split(os.sep)[1:]
+    rest = ""
     for i in range(1, len(parts) + 1):
         rest = os.path.join("", *parts[i:])
-        if os.path.isdir(os.path.join(workspace, rest)):
+        if is_dir(os.path.join(workspace, rest)):
             break
     return os.sep + os.path.join("", *parts[:i]), rest
 
@@ -216,7 +220,7 @@ def _strip_base(path, base):
     return None
 
 
-def find_run_root(logger_path, workspace, ns=None):
+def find_run_root(logger_path, workspace, ns=None, foreign=False):
     """The workspace path where colcon ran, when that path does not exist
     here: /ws for a container that mounts this workspace at /ws. "" when
     colcon ran here, None while its log does not tell yet. ns holds the
@@ -226,7 +230,7 @@ def find_run_root(logger_path, workspace, ns=None):
         return None
     ns = ns or {}
     log_base = ns.get("log_base")
-    if (log_base and os.path.isabs(log_base)
+    if (not foreign and log_base and os.path.isabs(log_base)
             and os.path.realpath(log_base) == os.path.realpath(
                 os.path.dirname(os.path.dirname(logger_path)))):
         return ""  # colcon ran on this machine in another folder
@@ -241,11 +245,13 @@ def find_run_root(logger_path, workspace, ns=None):
     if root is None:
         # no relative base path to remove: a crawled path that exists
         # here, or else the longest match in this workspace
-        if any(os.path.isdir(p) for p in paths):
+        if not foreign and any(os.path.isdir(p) for p in paths):
             return ""
         root = split_foreign(workspace, paths[0])[0]
-    elif os.path.isdir(root):
+    elif not foreign and os.path.isdir(root):
         return ""  # colcon ran here, or in a mount at the same path
+    if foreign:
+        return root if root != os.sep else ""
     # a path in this workspace or above it is not a container path, for
     # example a base path that was deleted after the run
     real, ws = os.path.realpath(root), os.path.realpath(workspace)

@@ -48,12 +48,41 @@ export function tildePath(p) {
 }
 
 const parentDir = p => p.slice(0, p.lastIndexOf('/')) || '/';
-const looksLikePath = q => /^[/~]/.test(q);
+const isRemotePath = q => /^(?:docker\+)?ssh:\/\//i.test(q);
+const looksLikePath = q => /^[/~]/.test(q) || isRemotePath(q);
+
+async function openWorkspace(path) {
+  let workspace = path;
+  if (isRemotePath(path)) {
+    try {
+      const response = await fetch(`/api/register?ws=${encodeURIComponent(path)}`,
+                                   { method: 'POST' });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error);
+      workspace = result.workspace;
+    } catch (error) {
+      const status = document.createElement('div');
+      status.className = 'wsempty';
+      status.setAttribute('role', 'alert');
+      status.textContent = 'Could not register the remote workspace. Check the SSH URI.';
+      $('#wslist .wsempty')?.remove();
+      $('#wslist').prepend(status);
+      return;
+    }
+  }
+  location.search = `?ws=${encodeURIComponent(workspace)}`;
+}
 
 function wsRow(w, inGroup) {
   const a = document.createElement('a');
   a.className = 'wsrow' + (WS === w.path ? ' cur' : '') + (inGroup ? ' sub' : '');
   a.href = `?ws=${encodeURIComponent(w.path)}`;
+  if (w.remote && !w.registered) {
+    a.onclick = ev => {
+      ev.preventDefault();
+      openWorkspace(w.path);
+    };
+  }
   const shown = tildePath(w.path);
   const cut = shown.lastIndexOf('/') + 1;
   const state = w.active ? 'live'
@@ -535,11 +564,10 @@ export function initWsPicker() {
     } else if (ev.key === 'Enter') {
       const hit = $('#wslist .kbd');
       const rows = $('#wslist').querySelectorAll('a.wsrow');
-      if (hit?.href) location.href = hit.href;
-      else if (hit) hit.click();  // a group: fold or unfold it
+      if (hit) hit.click();
       else if (looksLikePath(wsQuery)) {
-        location.search = `?ws=${encodeURIComponent(wsQuery)}`;
-      } else if (rows.length === 1) location.href = rows[0].href;
+        openWorkspace(wsQuery);
+      } else if (rows.length === 1) rows[0].click();
     } else if (ev.key === 'Escape') {
       if (input.value) {
         input.value = wsQuery = '';
@@ -596,12 +624,15 @@ export async function openBuildPicker(retry) {
   }
   list.innerHTML = '';
   const builds = d.builds || [];
+  const canDelete = d.capabilities?.delete !== false;
+  const canPrune = d.capabilities?.prune !== false;
+  $('#bprune').hidden = !canPrune;
   // what the live view follows: the newest entry can be a test run,
   // and a pinned monitor reports no latest at all
   const latest = d.latest
     || builds.find(b => b.id.startsWith('build_'))?.id || null;
   // Outcomes compute in the background on first sight of old builds.
-  if (builds.some(b => !b.outcome) && tries < 8) {
+  if (!d.outcomes_on_demand && builds.some(b => !b.outcome) && tries < 8) {
     setTimeout(() => {
       if (!$('#bpick').hidden) openBuildPicker(tries + 1);
     }, 1200);
@@ -649,7 +680,8 @@ export async function openBuildPicker(retry) {
       (b.id === latest ? '<span class="tag">latest</span>' : '') +
       outcomeHtml(b) +
       durHtml +
-      `<span class="wmeta">${fmtBytes(b.size)}</span>`;
+      (d.outcomes_on_demand && !b.size ? '' :
+        `<span class="wmeta">${fmtBytes(b.size)}</span>`);
     const item = document.createElement('div');
     item.className = 'wsitem';
     const del = document.createElement('button');
@@ -657,7 +689,8 @@ export async function openBuildPicker(retry) {
     del.title = "delete this build's logs";
     del.setAttribute('aria-label', `delete the logs of ${b.id}`);
     del.innerHTML = icon('delete');
-    item.append(a, del);
+    if (canDelete) item.append(a, del);
+    else item.append(a);
     del.onclick = async ev => {
       ev.preventDefault();
       ev.stopPropagation();

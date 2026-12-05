@@ -1,15 +1,46 @@
 ---
 icon: lucide/server
 description: >-
-  Watch a build on another machine: an SSH tunnel, VS Code Remote-SSH, a
-  service that keeps running after you log out, and editor links over SSH.
+  Watch a build on another machine directly over SSH, or reach a dashboard that runs there through an SSH tunnel.
 ---
 
 # Remote machine
 
-The dashboard runs on the machine that builds. You can open its page from another machine.
+Colcon Dashboard can read a remote workspace over SSH. You can also run the dashboard on the build machine and reach its page through an SSH tunnel.
+
+## Read a workspace over SSH
+
+Pass an SSH workspace URI on the machine where the dashboard is installed.
+
+```bash
+colcon-dashboard ssh://build-machine/home/me/ros2_ws --open
+```
+
+You can also enter the URI in the workspace picker. Add the SSH user or port when they are absent from `~/.ssh/config`.
+
+```bash
+colcon-dashboard ssh://me@build-machine:2222/home/me/ros2_ws --open
+```
+
+For a workspace inside a Docker container, put the container name before its absolute workspace path.
+
+```bash
+colcon-dashboard docker+ssh://build-machine/ros2/home/q/ros2ws --open
+```
+
+The local dashboard starts a temporary read-only Python agent over SSH and stops the agent when the connection closes.
+
+### Requirements
+
+- `ssh build-machine` must work non-interactively through keys or an SSH agent. Accept the host key in your terminal before registering the workspace.
+- The remote host or selected container needs Python 3.8 or newer.
+- A container target requires permission to run `docker exec` on the remote host.
+
+The dashboard shows live state, package logs, the graph, test results, and the remote system meters. The build picker lists remote runs and shows their outcomes as the dashboard reads those runs. Log deletion, automatic pruning, AI analysis, and editor links are unavailable for remote workspaces.
 
 ## Use an SSH tunnel
+
+Use this mode when Colcon Dashboard is installed on the build machine.
 
 An SSH tunnel is the safe way. The server keeps its default bind address, `127.0.0.1`, so nobody else on the network reaches it.
 
