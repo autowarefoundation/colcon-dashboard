@@ -39,6 +39,16 @@ let scanRoots = [];  // the extra_roots list as the server last reported it
 let scanSearched = [];  // the directories that the last scan searched
 let wsQuery = '';
 let wsHome = '';
+let hiddenItems = [];  // the hidden workspaces, newest first
+// the folded sections of the picker: starred, recent, found, hidden
+const foldedSecs = new Set((() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem('cmc-wsfold'));
+    return Array.isArray(saved) ? saved : ['hidden'];
+  } catch (e) { return ['hidden']; }
+})());
+const busyPaths = new Set();  // a hide or unhide that waits for the server: no second POST
+const rowActions = new WeakMap();  // a row: its hide or unhide action, for the keys
 const openGroups = new Set();  // expanded parent directories
 const GROUP_MIN = 3;  // this many finds in one directory fold into a group
 
@@ -51,26 +61,115 @@ const parentDir = p => p.slice(0, p.lastIndexOf('/')) || '/';
 const isRemotePath = q => /^(?:docker\+)?ssh:\/\//i.test(q);
 const looksLikePath = q => /^[/~]/.test(q) || isRemotePath(q);
 
+// A typed path registers first: that also shows a hidden workspace
+// again, which a plain page request does not.
 async function openWorkspace(path) {
   let workspace = path;
-  if (isRemotePath(path)) {
-    try {
-      const response = await fetch(`/api/register?ws=${encodeURIComponent(path)}`,
-                                   { method: 'POST' });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error);
-      workspace = result.workspace;
-    } catch (error) {
-      const status = document.createElement('div');
-      status.className = 'wsempty';
-      status.setAttribute('role', 'alert');
-      status.textContent = 'Could not register the remote workspace. Check the SSH URI.';
-      $('#wslist .wsempty')?.remove();
-      $('#wslist').prepend(status);
-      return;
-    }
+  try {
+    const response = await fetch(`/api/register?ws=${encodeURIComponent(path)}`,
+                                 { method: 'POST' });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    workspace = result.workspace;
+  } catch (error) {
+    const status = document.createElement('div');
+    status.className = 'wsempty';
+    status.setAttribute('role', 'alert');
+    status.textContent = isRemotePath(path)
+      ? 'Could not register the remote workspace. Check the SSH URI.'
+      : 'Could not open the workspace. Check that the directory exists.';
+    $('#wslist .wsempty')?.remove();
+    $('#wslist').prepend(status);
+    return;
   }
   location.search = `?ws=${encodeURIComponent(workspace)}`;
+}
+
+// Hide takes a row out of every group and into Hidden. Nothing on disk
+// changes, so the toast offers an undo instead of a question first.
+async function hideWs(w) {
+  if (busyPaths.has(w.path)) return;
+  busyPaths.add(w.path);
+  let r;
+  try {
+    r = await postJson(`/api/workspaces/hide?ws=${encodeURIComponent(w.path)}`);
+  } finally {
+    busyPaths.delete(w.path);
+  }
+  if (!r.ok) {
+    toast(`Not hidden: ${esc(r.error)}`);
+    return;
+  }
+  if (w.path === WS || r.workspace === WS) {
+    // this page left the list: the start page offers the undo
+    sessionStorage.setItem('cmc-undohide',
+                           JSON.stringify({ path: r.workspace, shown: tildePath(w.path) }));
+    location.search = '';
+    return;
+  }
+  const gone = p => p === w.path || p === r.workspace;
+  if (foundItems) foundItems = foundItems.filter(f => !gone(f.path));
+  wsItems = wsItems.filter(x => !gone(x.path));
+  hiddenItems = [{ path: r.workspace, hidden_at: Date.now() / 1000, fav: !!w.fav,
+                   exists: w.exists !== false, remote: w.remote },
+                 ...hiddenItems.filter(h => !gone(h.path))];
+  renderWsList();
+  keepFocus();
+  offerUndo(r.workspace, tildePath(w.path));
+}
+
+// A render makes new rows, so a button that had the focus is gone. The
+// focus goes back to the input, where the arrow keys and Shift+Delete work.
+function keepFocus() {
+  if (document.activeElement && document.activeElement !== document.body) return;
+  if (matchMedia('(hover: none)').matches) return;  // a touch screen: no keyboard pop-up
+  $('#wsinput').focus({ preventScroll: true });
+}
+
+function offerUndo(path, shown) {
+  // longer than a plain toast: the undo needs time to find
+  const t = toast(`<b>${esc(shown)}</b> is hidden. ` +
+                  '<button class="linkbtn tundo">Undo</button>', 'info', null, 15000);
+  t.querySelector('.tundo').onclick = () => unhideWs(path);
+}
+
+// the undo of a hide that left the page of that workspace
+function offerPendingUndo() {
+  const saved = sessionStorage.getItem('cmc-undohide');
+  if (!saved) return;
+  sessionStorage.removeItem('cmc-undohide');
+  try {
+    const u = JSON.parse(saved);
+    if (typeof u?.path === 'string') offerUndo(u.path, String(u.shown || u.path));
+  } catch (e) { /* a broken entry: no undo */ }
+}
+
+// remove: the Remove button of a workspace whose directory is gone. Only
+// that click takes a workspace off the list for good, never an Unhide or
+// an Undo of a row that is older than the state of the disk.
+async function unhideWs(path, remove = false) {
+  if (busyPaths.has(path)) return;
+  busyPaths.add(path);
+  let r;
+  try {
+    r = await postJson(`/api/workspaces/unhide?ws=${encodeURIComponent(path)}` +
+                       (remove ? '&remove=1' : ''));
+  } finally {
+    busyPaths.delete(path);
+  }
+  if (!r.ok) {
+    toast(`${remove ? 'Not removed' : 'Not unhidden'}: ${esc(r.error)}`);
+  } else {
+    hiddenItems = hiddenItems.filter(h => h.path !== r.workspace);
+    // a scan find comes back without a rescan
+    if (r.found && foundItems && !foundItems.some(f => f.path === r.found.path)) {
+      foundItems.push(r.found);
+    }
+  }
+  // after a refusal too: the row then shows what the server has
+  if ($('#wspick').hidden) return;  // the next open reads the list
+  await openWsPicker();
+  keepFocus();
 }
 
 function wsRow(w, inGroup) {
@@ -115,7 +214,18 @@ function wsRow(w, inGroup) {
   star.title = w.fav ? 'unstar' : 'star';
   star.setAttribute('aria-label', `${w.fav ? 'unstar' : 'star'} ${shown}`);
   star.innerHTML = icon('star');
-  item.append(a, star);
+  const hide = document.createElement('button');
+  hide.className = 'hide';
+  hide.title = 'hide from the list (Shift+Delete)';
+  hide.setAttribute('aria-label', `hide ${shown}`);
+  hide.innerHTML = icon('hide');
+  item.append(a, star, hide);
+  rowActions.set(a, () => hideWs(w));
+  hide.onclick = ev => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    hideWs(w);
+  };
   star.onclick = async ev => {
     ev.preventDefault();
     ev.stopPropagation();
@@ -128,12 +238,34 @@ function wsRow(w, inGroup) {
   return item;
 }
 
-function wsSection(list, title, extra) {
+// A section header. With a key, the whole line folds and unfolds the
+// section, and the answer is whether the section is open. A search
+// shows every section open, so its headers do not fold.
+function wsSection(list, title, extra, key) {
   const h = document.createElement('div');
   h.className = 'wssec';
-  h.innerHTML = `<span>${title}</span>`;
+  const open = !key || !!wsQuery || !foldedSecs.has(key);
+  if (key && !wsQuery) {
+    const fold = document.createElement('button');
+    fold.className = 'wsfold' + (open ? ' open' : '');
+    fold.title = open ? 'fold this section' : 'unfold this section';
+    fold.setAttribute('aria-expanded', String(open));
+    fold.innerHTML = `${icon('down')}<span>${title}</span>`;
+    fold.dataset.key = key;
+    fold.onclick = () => {
+      if (open) foldedSecs.add(key); else foldedSecs.delete(key);
+      try {
+        localStorage.setItem('cmc-wsfold', JSON.stringify([...foldedSecs]));
+      } catch (e) { /* no storage: the fold lasts until a reload */ }
+      renderWsList();
+      // the render made a new header: the focus stays on it
+      $('#wslist').querySelector(`.wsfold[data-key="${key}"]`)?.focus();
+    };
+    h.appendChild(fold);
+  } else h.innerHTML = `<span>${title}</span>`;
   if (extra) h.appendChild(extra);
   list.appendChild(h);
+  return open;
 }
 
 // the picker scans by itself only where the user allowed it
@@ -201,8 +333,7 @@ function scanScope() {
 function renderFound(list, found) {
   if (scanHome === 'ask' && !wsQuery) list.appendChild(scanCard());
   if (!canScan()) {
-    if (scanHome === 'no' && !wsQuery) {
-      wsSection(list, 'Found on disk');
+    if (scanHome === 'no' && !wsQuery && wsSection(list, 'Found on disk', null, 'found')) {
       list.appendChild(scanOffRow());
     }
     return;
@@ -212,7 +343,8 @@ function renderFound(list, found) {
   rescan.textContent = wsScanning ? 'Scanning…' : 'Rescan';
   rescan.disabled = wsScanning;
   rescan.onclick = scanWs;
-  wsSection(list, `Found on disk${found.length ? ` (${found.length})` : ''}`, rescan);
+  if (!wsSection(list, `Found on disk${found.length ? ` (${found.length})` : ''}`,
+                 rescan, 'found')) return;
   const byDir = new Map();
   for (const w of found) {
     const d = parentDir(w.path);
@@ -256,6 +388,36 @@ function renderFound(list, found) {
   if (!wsQuery && !wsScanning && scanSearched.length) list.appendChild(scanScope());
 }
 
+// the hidden workspaces: folded until the user unfolds them
+function renderHidden(list, hidden) {
+  if (!wsSection(list, `Hidden (${hidden.length})`, null, 'hidden')) return;
+  for (const h of hidden) {
+    const shown = tildePath(h.path);
+    const cut = shown.lastIndexOf('/') + 1;
+    const row = document.createElement('div');
+    row.className = 'wsrow hid';
+    row.title = shown;
+    row.innerHTML =
+      `<span class="wdot ${h.exists === false ? 'missing' : 'none'}"></span>` +
+      `<span class="wname">${esc(shown.slice(cut))}</span>` +
+      `<span class="wdir">&lrm;${esc(shown.slice(0, cut))}&lrm;</span>` +
+      `<span class="wmeta">${h.exists === false ? 'missing' : `hidden ${fmtAgo(h.hidden_at)}`}</span>` +
+      '<button class="linkbtn unhide"></button>';
+    // The directory is gone: there is no list to go back to. A starred
+    // one can go back, because Starred shows a missing workspace.
+    const removes = h.exists === false && !h.fav;
+    const unhide = row.querySelector('.unhide');
+    unhide.textContent = removes ? 'Remove' : 'Unhide';
+    unhide.title = removes ? 'remove from the list: the directory is gone'
+                           : 'put it back in the list';
+    unhide.setAttribute('aria-label', `${removes ? 'remove' : 'unhide'} ${shown}`);
+    unhide.onclick = () => unhideWs(h.path, removes);
+    // no key removes: a removal has no undo, so it needs the button
+    if (!removes) rowActions.set(row, () => unhideWs(h.path));
+    list.appendChild(row);
+  }
+}
+
 export function renderWsList() {
   const list = $('#wslist');
   list.innerHTML = '';
@@ -266,25 +428,26 @@ export function renderWsList() {
   const starred = items.filter(w => w.fav);
   const recent = items.filter(w => !w.fav && !w.found);
   const found = items.filter(w => !w.fav && w.found);
-  if (starred.length) {
-    wsSection(list, 'Starred');
+  if (starred.length && wsSection(list, `Starred (${starred.length})`, null, 'starred')) {
     starred.forEach(w => list.appendChild(wsRow(w)));
   }
-  if (recent.length) {
-    wsSection(list, 'Recent');
+  if (recent.length && wsSection(list, `Recent (${recent.length})`, null, 'recent')) {
     recent.forEach(w => list.appendChild(wsRow(w)));
   }
-  if (q && !items.length) {
+  const hidden = hiddenItems.filter(match);
+  if (q && !items.length && !hidden.length) {
     list.innerHTML = looksLikePath(wsQuery)
       ? `<div class="wsempty">No workspace matches. Press Enter to open <b>${esc(wsQuery)}</b>.</div>`
       : '<div class="wsempty">No workspace matches.</div>';
     return;
   }
   if (!q || found.length) renderFound(list, found);
+  if (hidden.length) renderHidden(list, hidden);
 }
 
 function mergeFound() {
-  const known = new Set(wsItems.map(w => w.path));
+  // a hide while a scan ran, or in another tab: the scan still has it
+  const known = new Set([...wsItems, ...hiddenItems].map(w => w.path));
   for (const w of foundItems) {
     if (!known.has(w.path)) wsItems.push({ ...w, exists: true, found: true });
   }
@@ -405,6 +568,7 @@ export async function openWsPicker() {
     scanHome = 'scan_home' in d ? d.scan_home : 'yes';
     scanRoots = d.scan_roots || [];
     wsItems = d.workspaces || [];
+    hiddenItems = d.hidden || [];
     if (foundItems) mergeFound();
     renderWsList();
     showUpdateNote(d.update);
@@ -561,10 +725,22 @@ export function initWsPicker() {
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
       ev.preventDefault();
       moveWsHighlight(ev.key === 'ArrowDown' ? 1 : -1);
+    } else if (ev.key === 'Delete' && ev.shiftKey) {
+      // hide or unhide the highlighted row, as Chrome drops a suggestion
+      const hit = $('#wslist .kbd');
+      const act = hit && rowActions.get(hit);
+      if (!act) return;
+      ev.preventDefault();
+      const at = [...$('#wslist').querySelectorAll('.wsrow, .wsgroup')].indexOf(hit);
+      act().then(() => {
+        const rows = [...$('#wslist').querySelectorAll('.wsrow, .wsgroup')];
+        rows[Math.min(at, rows.length - 1)]?.classList.add('kbd');
+      });
     } else if (ev.key === 'Enter') {
       const hit = $('#wslist .kbd');
       const rows = $('#wslist').querySelectorAll('a.wsrow');
-      if (hit) hit.click();
+      if (hit?.classList.contains('hid')) rowActions.get(hit)?.();
+      else if (hit) hit.click();
       else if (looksLikePath(wsQuery)) {
         openWorkspace(wsQuery);
       } else if (rows.length === 1) rows[0].click();
@@ -580,6 +756,7 @@ export function initWsPicker() {
   if (!WS) {
     document.body.classList.add('nows');  // the start page (style.css)
     openWsPicker();
+    offerPendingUndo();
   }
 }
 

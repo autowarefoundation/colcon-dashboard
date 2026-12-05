@@ -1238,7 +1238,8 @@ body.offline #sysmeters { display: none; }
 /* the start page: no workspace yet, so the picker is the whole page */
 body.nows #stats, body.nows #viewbar, body.nows #viz, body.nows #dockbar,
 body.nows #dock, body.nows #topbar .meta { display: none; }
-body.nows #wspick { position: static; flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding-top: 8vh; overflow: auto; pointer-events: auto; }
+/* z-index auto: as a flex item it would stack over the toasts */
+body.nows #wspick { position: static; z-index: auto; flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding-top: 8vh; overflow: auto; pointer-events: auto; }
 body.nows #wspick .wsbox { position: static; overflow: visible; animation: none; width: min(620px, 92vw); box-shadow: var(--shadow-card); }
 body.nows #wspick .wshero { display: block; text-align: center; margin-bottom: 22px; max-width: min(620px, 92vw); }
 .wshero .logo { width: 64px; height: 64px; }
@@ -1290,10 +1291,11 @@ body.nows #wspick .wshero { display: block; text-align: center; margin-bottom: 2
 .wsrow .wpath { flex: 1; }
 /* a row's star or delete button sits next to its link, over the row's end */
 .wsitem { position: relative; }
-.wsitem > .star, .wsitem > .del {
+.wsitem > .star, .wsitem > .del, .wsitem > .hide {
   position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
 }
-#wslist .wsitem > .wsrow { padding-right: 36px; }
+#wslist .wsitem > .star { right: 32px; }  /* the hide button sits at the end */
+#wslist .wsitem > .wsrow { padding-right: 58px; }
 #bpick .wsitem > .wsrow { padding-right: 72px; }  /* room for "delete?" */
 .wsitem > .star {
   background: none;
@@ -1305,6 +1307,16 @@ body.nows #wspick .wshero { display: block; text-align: center; margin-bottom: 2
   cursor: pointer;
 }
 .wsitem > .star:hover { color: var(--warning); }
+.wsitem > .hide {
+  background: none;
+  box-shadow: none;
+  border: none;
+  padding: 0 2px;
+  font-size: var(--fs-m);
+  color: var(--baseline);
+  cursor: pointer;
+}
+.wsitem > .hide:hover { color: var(--ink); }
 .wsitem > .star.on { color: var(--warning); }
 .wsrow:hover { border-color: var(--accent); background: var(--page); }
 .wsrow.cur { border-color: var(--accent); }
@@ -1443,6 +1455,13 @@ button.primary:active {
 #wspick #wsinput { display: block; width: 100%; box-sizing: border-box; padding: 7px 10px; font-size: var(--fs-m); margin-bottom: 4px; }
 #wspick #wsinput:focus, .roots .rootinput:focus { outline: none; border-color: var(--accent); }
 #wslist { max-height: 60vh; gap: 2px; overflow-x: hidden; }
+/* the dropdown grows with its list down to the bottom of the page
+   (placePanel caps its height there), and then the list scrolls inside it */
+body:not(.nows) #wspick .wsbox { display: flex; flex-direction: column; }
+body:not(.nows) #wspick .wsbox > *, body:not(.nows) #wspick #wsinput { flex: none; }
+body:not(.nows) #wspick #wslist, body:not(.nows) #wspick #wsroots {
+  flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto;
+}
 /* section headers: Starred, Recent, Found on disk */
 .wssec {
   display: flex;
@@ -1514,9 +1533,46 @@ button.primary:active {
   overflow: hidden;
 }
 #wslist .wprog span { display: block; height: 100%; background: var(--accent); }
-#wslist .wsitem > .star { visibility: hidden; font-size: var(--fs-m); }
+/* the star and hide buttons show on hover, on the highlighted row, and on
+   keyboard focus: opacity, not visibility, so that Tab reaches them */
+#wslist .wsitem > .star { opacity: 0; font-size: var(--fs-m); }
+#wslist .wsitem > .hide { opacity: 0; }
 #wslist .wsitem:hover > .star, #wslist .wsitem:has(> .kbd) > .star,
-#wslist .wsitem > .star.on, #wslist .wsitem > .star:focus-visible { visibility: visible; }
+#wslist .wsitem > .star.on, #wslist .wsitem:focus-within > .star,
+#wslist .wsitem:hover > .hide, #wslist .wsitem:has(> .kbd) > .hide,
+#wslist .wsitem:focus-within > .hide { opacity: 1; }
+/* a touch screen has no hover: the buttons always show there */
+@media (hover: none) {
+  #wslist .wsitem > .star, #wslist .wsitem > .hide { opacity: 1; }
+}
+/* a hidden workspace: dimmed, with its Unhide button at the end */
+#wslist .wsrow.hid { align-items: center; color: var(--muted); }
+#wslist .wsrow.hid .wname { color: var(--ink2); }
+#wslist .wsrow.hid .unhide { flex: none; }
+/* a section header folds its section: the whole line is the button */
+.wssec .wsfold {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  margin: -4px -6px;
+  padding: 4px 6px;
+  border: none;
+  border-radius: var(--r-s);
+  background: none;
+  box-shadow: none;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+}
+.wssec .wsfold:hover { background: var(--grid); color: var(--ink); }
+.wssec .wsfold .ic { flex: none; width: 16px; height: 16px; transform: rotate(-90deg); transition: transform 0.12s; }
+.wssec .wsfold.open .ic { transform: none; }
+.wssec:has(> .wsfold) { align-items: center; gap: 10px; }
 #wslist .wsgroup { cursor: pointer; color: var(--ink); }
 #wslist .wsgroup .caret { flex: none; width: 8px; font-size: var(--fs-2xs); color: var(--muted); transition: transform 0.12s; }
 #wslist .wsgroup.open .caret { transform: rotate(90deg); }

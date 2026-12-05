@@ -20,14 +20,17 @@ Every answer carries the `X-Dashboard-Version` header with the version of the se
 
 | Endpoint | Returns |
 |---|---|
-| `/api/workspaces` | The recent workspaces, with live build info where known, the `scan_home` answer, and the `extra_roots` list |
+| `/api/workspaces` | The recent workspaces, with live build info where known, the hidden workspaces, the `scan_home` answer, and the `extra_roots` list. A recent local workspace that is not starred and whose directory is gone leaves the list |
 | `/api/config` | The server version and the loaded config values |
 | `/api/discover` | Colcon workspaces found under the scan roots, and under the home directory when `scan_home` is `yes`. `searched` lists the directories that the scan searched |
 | `/api/scan-roots` | The home directory, the `scan_home` answer, the `extra_roots` list, and the config.ini path |
 | `/api/scan-roots/set?path=&path=` (POST) | Replaces the `extra_roots` list in config.ini. A new path must be a directory |
 | `/api/scan-home/set?value=` (POST) | Saves the `scan_home` answer (`yes` or `no`) in config.ini. If the server cannot save it in the file, `saved` is false and the answer applies until the server restarts |
-| `/api/register?ws=` (POST) | Registers a local path or remote URI |
+| `/api/register?ws=` (POST) | Registers a local path or remote URI. A hidden workspace leaves the hidden list |
 | `/api/favorite?ws=&fav=1` (POST) | Pins or unpins a workspace |
+| `/api/workspaces/hide?ws=` (POST) | Moves a workspace to the hidden list and stops its monitors. A page request does not unhide it |
+| `/api/workspaces/unhide?ws=` (POST) | Takes a workspace off the hidden list and puts back its recents entry. A scan find that comes back is in `found`. A local workspace whose directory is gone stays hidden (409), unless it has a star |
+| `/api/workspaces/unhide?ws=&remove=1` (POST) | Takes a hidden local workspace whose directory is gone off the hidden list, and puts nothing back. The answer has `removed`. A workspace that is not missing gives 409 |
 | `/api/builds/delete?ws=&build=` (POST) | Deletes the logs of one local build. Remote workspaces return a read-only error |
 | `/api/builds/prune?ws=&keep=3` (POST) | Deletes all but the newest local runs of each kind. Remote workspaces return a read-only error |
 | `/api/state?ws=` | Job states, counts, timings, build metadata |

@@ -38,6 +38,8 @@ The local dashboard starts a temporary read-only Python agent over SSH and stops
 
 The dashboard shows live state, package logs, the graph, test results, and the remote system meters. The build picker lists remote runs and shows their outcomes as the dashboard reads those runs. Log deletion, automatic pruning, AI analysis, and editor links are unavailable for remote workspaces.
 
+When you hide a remote workspace in the picker, the dashboard closes its SSH connection. It does not connect again at the next start until you unhide the workspace.
+
 ## Use an SSH tunnel
 
 Use this mode when Colcon Dashboard is installed on the build machine.

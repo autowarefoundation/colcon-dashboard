@@ -562,9 +562,8 @@ def main():
     registry.base_url = server_url({"host": host, "port": port})
     registry.restore_remote_workspaces()
     if workspace:
-        registry.monitor(workspace, register_remote=True)
-    if ((CONFIG.auto_prune_keep and CONFIG.auto_prune_keep >= 1) or CONFIG.notify_command
-            or registry.notifying()):
+        registry.register(workspace)
+    if registry.watching():
         # the headless service must watch builds to auto-prune them, to
         # run the [notify] command, and to send desktop notifications
         registry.watch_recents()
