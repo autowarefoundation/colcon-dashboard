@@ -1455,6 +1455,13 @@ button.primary:active {
 #wspick #wsinput { display: block; width: 100%; box-sizing: border-box; padding: 7px 10px; font-size: var(--fs-m); margin-bottom: 4px; }
 #wspick #wsinput:focus, .roots .rootinput:focus { outline: none; border-color: var(--accent); }
 #wslist { max-height: 60vh; gap: 2px; overflow-x: hidden; }
+/* the dropdown grows with its list down to the bottom of the page
+   (placePanel caps its height there), and then the list scrolls inside it */
+body:not(.nows) #wspick .wsbox { display: flex; flex-direction: column; }
+body:not(.nows) #wspick .wsbox > *, body:not(.nows) #wspick #wsinput { flex: none; }
+body:not(.nows) #wspick #wslist, body:not(.nows) #wspick #wsroots {
+  flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto;
+}
 /* section headers: Starred, Recent, Found on disk */
 .wssec {
   display: flex;
