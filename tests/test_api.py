@@ -446,9 +446,13 @@ class ApiTest(unittest.TestCase):
             # a restart does not connect again
             Registry().restore_remote_workspaces()
             self.assertEqual(registry.monitors, {})
+            # a remote workspace is never missing: Remove does not fit it
+            self.assertEqual(self.post("/api/workspaces/unhide" + query + "&remove=1")[0], 409)
             self.assertEqual(self.post("/api/workspaces/unhide" + query)[0], 200)
             self.assertIn((remote, None), registry.monitors)
             self.assertEqual(self.workspaces(), ([remote], []))
+            # a second click: the first one did the work
+            self.assertEqual(self.post("/api/workspaces/unhide" + query)[0], 404)
 
     def hidden_entry(self, registry, path):
         return next((h for h in registry.hidden if h["path"] == path), None)
@@ -527,6 +531,15 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(([r["path"] for r in fresh.recents], [h["path"] for h in fresh.hidden]),
                          ([], [self.ws]))
         self.assertTrue(fresh.hidden[0]["recent"]["fav"])  # the star of that time
+        # the other way: the older server wrote a plain entry for a page request
+        with open(hidden_file, "w") as f:
+            json.dump([{"path": self.ws, "recent": {
+                "path": self.ws, "last_used": 1, "fav": True, "remote_registered": True}}], f)
+        with open(registry_mod.REGISTRY_FILE, "w") as f:
+            json.dump([{"path": self.ws, "last_used": 2}], f)
+        saved = Registry().hidden[0]["recent"]
+        self.assertEqual((saved["fav"], saved["remote_registered"], saved["last_used"]),
+                         (True, True, 2))
         dirs = [os.path.join(self.tmp.name, "cap%d" % i) for i in range(3)]
         for d in dirs:
             os.makedirs(d, exist_ok=True)
@@ -571,7 +584,7 @@ class ApiTest(unittest.TestCase):
         self.post("/api/workspaces/hide?ws=" + q)
         # Remove fits only a missing directory
         st, body = self.post("/api/workspaces/unhide?ws=" + q + "&remove=1")
-        self.assertEqual((st, body["error"]), (409, "the directory exists again"))
+        self.assertEqual((st, body["error"]), (409, "the directory is not missing"))
         shutil.rmtree(gone)
         d = json.loads(self.get("/api/workspaces")[1])
         self.assertEqual([(h["path"], h["exists"]) for h in d["hidden"]], [(gone, False)])

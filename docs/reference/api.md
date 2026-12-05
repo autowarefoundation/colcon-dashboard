@@ -30,7 +30,7 @@ Every answer carries the `X-Dashboard-Version` header with the version of the se
 | `/api/favorite?ws=&fav=1` (POST) | Pins or unpins a workspace |
 | `/api/workspaces/hide?ws=` (POST) | Moves a workspace to the hidden list and stops its monitors. A page request does not unhide it |
 | `/api/workspaces/unhide?ws=` (POST) | Takes a workspace off the hidden list and puts back its recents entry. A scan find that comes back is in `found`. A local workspace whose directory is gone stays hidden (409), unless it has a star |
-| `/api/workspaces/unhide?ws=&remove=1` (POST) | Takes a hidden local workspace whose directory is gone off the hidden list, and puts nothing back. The answer has `removed`. A directory that exists gives 409 |
+| `/api/workspaces/unhide?ws=&remove=1` (POST) | Takes a hidden local workspace whose directory is gone off the hidden list, and puts nothing back. The answer has `removed`. A workspace that is not missing gives 409 |
 | `/api/builds/delete?ws=&build=` (POST) | Deletes the logs of one local build. Remote workspaces return a read-only error |
 | `/api/builds/prune?ws=&keep=3` (POST) | Deletes all but the newest local runs of each kind. Remote workspaces return a read-only error |
 | `/api/state?ws=` | Job states, counts, timings, build metadata |

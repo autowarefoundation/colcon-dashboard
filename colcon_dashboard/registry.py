@@ -45,12 +45,19 @@ class Registry:
             self.recents = []
         self.hidden = self._load_hidden()
         # an older server (a downgrade) ignores the hidden list and can
-        # list a workspace again. The workspace stays hidden, with the
-        # newer entry: it can have a star from that time.
+        # list a workspace again. The workspace stays hidden, and its
+        # saved entry takes the newer one. A star or a remote
+        # registration of either entry stays: the older server writes a
+        # plain entry for a page request.
         hidden = {h["path"]: h for h in self.hidden}
         for r in self.recents:
             if isinstance(r, dict) and r.get("path") in hidden:
-                hidden[r["path"]]["recent"] = r
+                h = hidden[r["path"]]
+                saved = h["recent"] if isinstance(h.get("recent"), dict) else {}
+                h["recent"] = {**saved, **r}
+                for flag in ("fav", "remote_registered"):
+                    if saved.get(flag) or r.get(flag):
+                        h["recent"][flag] = True
         self.recents = [r for r in self.recents
                         if not (isinstance(r, dict) and r.get("path") in hidden)]
         self.base_url = None  # set in main(): what a click on a notification opens
@@ -85,8 +92,9 @@ class Registry:
             self._save()
 
     def set_favorite(self, ws, fav):
+        names = self._names(ws)
         with self.lock:
-            hidden = self._hidden_named(ws)
+            hidden = self._hidden_named(names)
             if hidden is not None:
                 # a page with an old list: the saved entry takes the star
                 recent = hidden.get("recent")
@@ -271,9 +279,11 @@ class Registry:
         """The hidden entry of a canonical path (a monitor's workspace)."""
         return next((h for h in self.hidden if h["path"] == ws), None)
 
-    def _hidden_named(self, ws):
-        """The hidden entry of a path as a request gave it."""
-        names = self._names(ws)
+    def _hidden_named(self, names):
+        """The hidden entry of a path as a request gave it: names is its
+        _names(), which the caller reads from the disk before the lock.
+        The list names paths, not directories: a hidden directory that
+        moves later and leaves a link is a new workspace."""
         return next((h for h in self.hidden if h["path"] in names), None)
 
     def hidden_paths(self):
@@ -281,8 +291,9 @@ class Registry:
             return {h["path"] for h in self.hidden}
 
     def is_hidden(self, ws):
+        names = self._names(ws)
         with self.lock:
-            return self._hidden_named(ws) is not None
+            return self._hidden_named(names) is not None
 
     @staticmethod
     def _dir_missing(path):
@@ -309,34 +320,38 @@ class Registry:
         names = self._names(ws)
         with self.lock:
             old = next((r for r in self.recents if r.get("path") in names), None)
-            # hidden already (a double click, a page with an old list):
-            # keep the recents entry that the first hide saved
-            prev = next((h for h in self.hidden if h["path"] in names), None)
-            if old is None and prev is not None:
-                path, old = prev["path"], prev.get("recent")
-            else:
-                # the canonical path, as a monitor names the workspace: a
-                # recents entry can have an older path (a directory that
-                # moved and left a link), and a page request must still
-                # find the workspace hidden
-                path = canonical_workspace(ws)
-                if old:
-                    try:
-                        path = canonical_workspace(old["path"])
-                    except ValueError:
-                        path = old["path"]
-            if (old is None and prev is None
-                    and not (parse_remote_workspace(path) or os.path.isdir(path))):
+            prev = self._hidden_named(names)
+        # the file work runs outside the lock: a mount that hangs must not
+        # stop every request
+        if old is None and prev is not None:
+            # hidden already (a double click, a page with an old list)
+            path = prev["path"]
+        else:
+            # the canonical path, as a monitor names the workspace: a
+            # recents entry can have an older path (a directory that
+            # moved and left a link), and a page request must still
+            # find the workspace hidden
+            path = canonical_workspace(ws)
+            if old:
+                try:
+                    path = canonical_workspace(old["path"])
+                except ValueError:
+                    path = old["path"]
+            elif not (parse_remote_workspace(path) or os.path.isdir(path)):
                 return None
-            if isinstance(old, dict) and old.get("path") != path:
-                names.add(old.get("path"))
-                old = {**old, "path": path}
-            names.add(path)
+        names.add(path)
+        with self.lock:
+            # the lists as they are now: the entry that this hide saves is
+            # the recents entry, or the one that an earlier hide saved
+            old = next((r for r in self.recents if r.get("path") in names), None)
+            if old is None:
+                prev = self._hidden_named(names)
+                old = prev.get("recent") if prev else None
             self.recents = [r for r in self.recents if r.get("path") not in names]
             self.hidden = [h for h in self.hidden if h["path"] not in names]
             entry = {"path": path, "hidden_at": time.time()}
             if isinstance(old, dict):
-                entry["recent"] = old
+                entry["recent"] = {**old, "path": path}
             self.hidden.insert(0, entry)
             del self.hidden[self.HIDDEN_MAX:]
             keys = [k for k in self.monitors if k[0] in names]
@@ -366,8 +381,9 @@ class Registry:
         remove, a missing workspace leaves the hidden list and nothing
         else changes (the entry says removed). remove is the user's
         click on Remove: the state of the disk alone never deletes."""
+        names = self._names(ws)
         with self.lock:
-            entry = self._hidden_named(ws)
+            entry = self._hidden_named(names)
         if entry is None:
             return None
         missing = self._dir_missing(entry["path"])
@@ -579,6 +595,12 @@ class Registry:
         if not missing:
             return
         with self.lock:
+            # the star again: a request can star it after the first look
+            missing = {r.get("path") for r in self.recents
+                       if isinstance(r, dict) and r.get("path") in missing
+                       and not r.get("fav")}
+            if not missing:
+                return
             self.recents = [r for r in self.recents
                             if not (isinstance(r, dict) and r.get("path") in missing)]
             stopped = [self.monitors.pop(k) for k in list(self.monitors) if k[0] in missing]

@@ -47,7 +47,7 @@ const foldedSecs = new Set((() => {
     return Array.isArray(saved) ? saved : ['hidden'];
   } catch (e) { return ['hidden']; }
 })());
-const hiding = new Set();  // the hides that wait for the server: no second POST
+const busyPaths = new Set();  // a hide or unhide that waits for the server: no second POST
 const rowActions = new WeakMap();  // a row: its hide or unhide action, for the keys
 const openGroups = new Set();  // expanded parent directories
 const GROUP_MIN = 3;  // this many finds in one directory fold into a group
@@ -88,13 +88,13 @@ async function openWorkspace(path) {
 // Hide takes a row out of every group and into Hidden. Nothing on disk
 // changes, so the toast offers an undo instead of a question first.
 async function hideWs(w) {
-  if (hiding.has(w.path)) return;
-  hiding.add(w.path);
+  if (busyPaths.has(w.path)) return;
+  busyPaths.add(w.path);
   let r;
   try {
     r = await postJson(`/api/workspaces/hide?ws=${encodeURIComponent(w.path)}`);
   } finally {
-    hiding.delete(w.path);
+    busyPaths.delete(w.path);
   }
   if (!r.ok) {
     toast(`Not hidden: ${esc(r.error)}`);
@@ -114,7 +114,16 @@ async function hideWs(w) {
                    exists: w.exists !== false, remote: w.remote },
                  ...hiddenItems.filter(h => !gone(h.path))];
   renderWsList();
+  keepFocus();
   offerUndo(r.workspace, tildePath(w.path));
+}
+
+// A render makes new rows, so a button that had the focus is gone. The
+// focus goes back to the input, where the arrow keys and Shift+Delete work.
+function keepFocus() {
+  if (document.activeElement && document.activeElement !== document.body) return;
+  if (matchMedia('(hover: none)').matches) return;  // a touch screen: no keyboard pop-up
+  $('#wsinput').focus({ preventScroll: true });
 }
 
 function offerUndo(path, shown) {
@@ -139,8 +148,15 @@ function offerPendingUndo() {
 // that click takes a workspace off the list for good, never an Unhide or
 // an Undo of a row that is older than the state of the disk.
 async function unhideWs(path, remove = false) {
-  const r = await postJson(`/api/workspaces/unhide?ws=${encodeURIComponent(path)}` +
-                           (remove ? '&remove=1' : ''));
+  if (busyPaths.has(path)) return;
+  busyPaths.add(path);
+  let r;
+  try {
+    r = await postJson(`/api/workspaces/unhide?ws=${encodeURIComponent(path)}` +
+                       (remove ? '&remove=1' : ''));
+  } finally {
+    busyPaths.delete(path);
+  }
   if (!r.ok) {
     toast(`${remove ? 'Not removed' : 'Not unhidden'}: ${esc(r.error)}`);
   } else {
@@ -153,6 +169,7 @@ async function unhideWs(path, remove = false) {
   // after a refusal too: the row then shows what the server has
   if ($('#wspick').hidden) return;  // the next open reads the list
   await openWsPicker();
+  keepFocus();
 }
 
 function wsRow(w, inGroup) {
@@ -234,10 +251,15 @@ function wsSection(list, title, extra, key) {
     fold.title = open ? 'fold this section' : 'unfold this section';
     fold.setAttribute('aria-expanded', String(open));
     fold.innerHTML = `${icon('down')}<span>${title}</span>`;
+    fold.dataset.key = key;
     fold.onclick = () => {
       if (open) foldedSecs.add(key); else foldedSecs.delete(key);
-      localStorage.setItem('cmc-wsfold', JSON.stringify([...foldedSecs]));
+      try {
+        localStorage.setItem('cmc-wsfold', JSON.stringify([...foldedSecs]));
+      } catch (e) { /* no storage: the fold lasts until a reload */ }
       renderWsList();
+      // the render made a new header: the focus stays on it
+      $('#wslist').querySelector(`.wsfold[data-key="${key}"]`)?.focus();
     };
     h.appendChild(fold);
   } else h.innerHTML = `<span>${title}</span>`;
@@ -380,14 +402,18 @@ function renderHidden(list, hidden) {
       `<span class="wname">${esc(shown.slice(cut))}</span>` +
       `<span class="wdir">&lrm;${esc(shown.slice(0, cut))}&lrm;</span>` +
       `<span class="wmeta">${h.exists === false ? 'missing' : `hidden ${fmtAgo(h.hidden_at)}`}</span>` +
-      `<button class="linkbtn unhide">${h.exists === false ? 'Remove' : 'Unhide'}</button>`;
+      '<button class="linkbtn unhide"></button>';
+    // The directory is gone: there is no list to go back to. A starred
+    // one can go back, because Starred shows a missing workspace.
+    const removes = h.exists === false && !h.fav;
     const unhide = row.querySelector('.unhide');
-    // the directory is gone: there is no list to go back to
-    unhide.title = h.exists === false ? 'remove from the list: the directory is gone'
-                                      : 'put it back in the list';
-    unhide.setAttribute('aria-label', `${h.exists === false ? 'remove' : 'unhide'} ${shown}`);
-    unhide.onclick = () => unhideWs(h.path, h.exists === false);
-    rowActions.set(row, () => unhideWs(h.path, h.exists === false));
+    unhide.textContent = removes ? 'Remove' : 'Unhide';
+    unhide.title = removes ? 'remove from the list: the directory is gone'
+                           : 'put it back in the list';
+    unhide.setAttribute('aria-label', `${removes ? 'remove' : 'unhide'} ${shown}`);
+    unhide.onclick = () => unhideWs(h.path, removes);
+    // no key removes: a removal has no undo, so it needs the button
+    if (!removes) rowActions.set(row, () => unhideWs(h.path));
     list.appendChild(row);
   }
 }
@@ -713,7 +739,7 @@ export function initWsPicker() {
     } else if (ev.key === 'Enter') {
       const hit = $('#wslist .kbd');
       const rows = $('#wslist').querySelectorAll('a.wsrow');
-      if (hit?.classList.contains('hid')) hit.querySelector('.unhide').click();
+      if (hit?.classList.contains('hid')) rowActions.get(hit)?.();
       else if (hit) hit.click();
       else if (looksLikePath(wsQuery)) {
         openWorkspace(wsQuery);

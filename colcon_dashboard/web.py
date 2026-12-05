@@ -194,7 +194,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(404, json.dumps({"error": "not hidden"}))
                 # the directory changed since the page read the list
                 return self._send(409, json.dumps({"error": (
-                    "the directory exists again" if remove
+                    "the directory is not missing" if remove
                     else "the directory does not exist")}))
         except ValueError:
             return self._send(400, json.dumps({"error": "bad workspace"}))
