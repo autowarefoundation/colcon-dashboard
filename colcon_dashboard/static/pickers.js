@@ -135,17 +135,22 @@ function offerPendingUndo() {
   } catch (e) { /* a broken entry: no undo */ }
 }
 
-async function unhideWs(path) {
-  const r = await postJson(`/api/workspaces/unhide?ws=${encodeURIComponent(path)}`);
+// remove: the Remove button of a workspace whose directory is gone. Only
+// that click takes a workspace off the list for good, never an Unhide or
+// an Undo of a row that is older than the state of the disk.
+async function unhideWs(path, remove = false) {
+  const r = await postJson(`/api/workspaces/unhide?ws=${encodeURIComponent(path)}` +
+                           (remove ? '&remove=1' : ''));
   if (!r.ok) {
-    toast(`Not unhidden: ${esc(r.error)}`);
-    return;
+    toast(`${remove ? 'Not removed' : 'Not unhidden'}: ${esc(r.error)}`);
+  } else {
+    hiddenItems = hiddenItems.filter(h => h.path !== r.workspace);
+    // a scan find comes back without a rescan
+    if (r.found && foundItems && !foundItems.some(f => f.path === r.found.path)) {
+      foundItems.push(r.found);
+    }
   }
-  hiddenItems = hiddenItems.filter(h => h.path !== r.workspace);
-  // a scan find comes back without a rescan
-  if (r.found && foundItems && !foundItems.some(f => f.path === r.found.path)) {
-    foundItems.push(r.found);
-  }
+  // after a refusal too: the row then shows what the server has
   if ($('#wspick').hidden) return;  // the next open reads the list
   await openWsPicker();
 }
@@ -381,8 +386,8 @@ function renderHidden(list, hidden) {
     unhide.title = h.exists === false ? 'remove from the list: the directory is gone'
                                       : 'put it back in the list';
     unhide.setAttribute('aria-label', `${h.exists === false ? 'remove' : 'unhide'} ${shown}`);
-    unhide.onclick = () => unhideWs(h.path);
-    rowActions.set(row, () => unhideWs(h.path));
+    unhide.onclick = () => unhideWs(h.path, h.exists === false);
+    rowActions.set(row, () => unhideWs(h.path, h.exists === false));
     list.appendChild(row);
   }
 }

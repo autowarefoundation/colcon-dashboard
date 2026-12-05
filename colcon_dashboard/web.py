@@ -17,8 +17,8 @@ from .config import CONFIG, save_extra_roots, save_scan_home
 from .events import BUILD_DIR_RE
 from .monitor import prune_builds, remove_build_dir
 from .remote import canonical_workspace, parse_remote_workspace
-from .registry import (check_update, discover_all, install_source, update_check_on,
-                       update_info, update_status)
+from .registry import (check_update, discover_all, install_source, looks_like_workspace,
+                       update_check_on, update_info, update_status)
 
 STARTED = time.time()  # the settings dialog sees a restart by this
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -186,15 +186,21 @@ class Handler(BaseHTTPRequestHandler):
                 if path is None:
                     return self._send(400, json.dumps({"error": "not a workspace"}))
                 return self._send(200, json.dumps({"ok": True, "workspace": path}))
-            # a workspace whose directory is gone leaves the hidden list
-            entry = self.registry.unhide(ws, remove_missing=True)
+            # remove: the Remove button of a workspace whose directory is gone
+            remove = q.get("remove", ["0"])[0] not in ("0", "false")
+            entry = self.registry.unhide(ws, remove=remove)
+            if entry is None:
+                if not self.registry.is_hidden(ws):
+                    return self._send(404, json.dumps({"error": "not hidden"}))
+                # the directory changed since the page read the list
+                return self._send(409, json.dumps({"error": (
+                    "the directory exists again" if remove
+                    else "the directory does not exist")}))
         except ValueError:
             return self._send(400, json.dumps({"error": "bad workspace"}))
-        if entry is None:
-            return self._send(404, json.dumps({"error": "not hidden"}))
         out = {"ok": True, "workspace": entry["path"], "recent": "recent" in entry,
                "removed": bool(entry.get("removed"))}
-        if "recent" not in entry and not out["removed"] and os.path.isdir(entry["path"]):
+        if "recent" not in entry and not out["removed"] and looks_like_workspace(entry["path"]):
             # back among the scan finds: the page has no rescan to wait for
             out["found"] = {"path": entry["path"], **self.registry.stats(entry["path"])}
         return self._send(200, json.dumps(out))

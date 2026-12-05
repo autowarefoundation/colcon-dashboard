@@ -44,8 +44,13 @@ class Registry:
         except (OSError, ValueError):
             self.recents = []
         self.hidden = self._load_hidden()
-        # an older server ignores the hidden list and can list a workspace again
-        hidden = {h["path"] for h in self.hidden}
+        # an older server (a downgrade) ignores the hidden list and can
+        # list a workspace again. The workspace stays hidden, with the
+        # newer entry: it can have a star from that time.
+        hidden = {h["path"]: h for h in self.hidden}
+        for r in self.recents:
+            if isinstance(r, dict) and r.get("path") in hidden:
+                hidden[r["path"]]["recent"] = r
         self.recents = [r for r in self.recents
                         if not (isinstance(r, dict) and r.get("path") in hidden)]
         self.base_url = None  # set in main(): what a click on a notification opens
@@ -80,13 +85,10 @@ class Registry:
             self._save()
 
     def set_favorite(self, ws, fav):
-        if fav:
-            self.unhide(ws)
         with self.lock:
-            hidden = self._hidden_entry(ws)
+            hidden = self._hidden_named(ws)
             if hidden is not None:
-                # still hidden: a page with an old list, or a missing
-                # directory. The star waits in the saved entry.
+                # a page with an old list: the saved entry takes the star
                 recent = hidden.get("recent")
                 if isinstance(recent, dict):
                     recent["fav"] = bool(fav)
@@ -94,7 +96,11 @@ class Registry:
                     hidden["recent"] = {"path": hidden["path"],
                                         "last_used": time.time(), "fav": True}
                 self._save_hidden()
-                return
+        if hidden is not None:
+            if fav:
+                self.unhide(ws)  # a star shows the workspace again
+            return  # an unstar keeps it hidden
+        with self.lock:
             for r in self.recents:
                 if r["path"] == ws:
                     r["fav"] = bool(fav)
@@ -250,19 +256,42 @@ class Registry:
                 if isinstance(h, dict) and isinstance(h.get("path"), str)]
 
     def _save_hidden(self):
+        # this file has the only copy of the star and the remote
+        # registration of a hidden workspace: never leave half a file
+        tmp = self._hidden_file() + ".tmp"
         try:
             os.makedirs(CACHE_DIR, exist_ok=True)
-            with open(self._hidden_file(), "w") as f:
+            with open(tmp, "w") as f:
                 json.dump(self.hidden, f)
+            os.replace(tmp, self._hidden_file())
         except OSError:
             pass
 
     def _hidden_entry(self, ws):
+        """The hidden entry of a canonical path (a monitor's workspace)."""
         return next((h for h in self.hidden if h["path"] == ws), None)
+
+    def _hidden_named(self, ws):
+        """The hidden entry of a path as a request gave it."""
+        names = self._names(ws)
+        return next((h for h in self.hidden if h["path"] in names), None)
 
     def hidden_paths(self):
         with self.lock:
             return {h["path"] for h in self.hidden}
+
+    def is_hidden(self, ws):
+        with self.lock:
+            return self._hidden_named(ws) is not None
+
+    @staticmethod
+    def _dir_missing(path):
+        """True for a local workspace whose directory is gone."""
+        try:
+            remote = parse_remote_workspace(path)
+        except ValueError:
+            return False
+        return not remote and not os.path.isdir(path)
 
     @staticmethod
     def _names(ws):
@@ -286,10 +315,22 @@ class Registry:
             if old is None and prev is not None:
                 path, old = prev["path"], prev.get("recent")
             else:
-                path = old["path"] if old else canonical_workspace(ws)
+                # the canonical path, as a monitor names the workspace: a
+                # recents entry can have an older path (a directory that
+                # moved and left a link), and a page request must still
+                # find the workspace hidden
+                path = canonical_workspace(ws)
+                if old:
+                    try:
+                        path = canonical_workspace(old["path"])
+                    except ValueError:
+                        path = old["path"]
             if (old is None and prev is None
                     and not (parse_remote_workspace(path) or os.path.isdir(path))):
                 return None
+            if isinstance(old, dict) and old.get("path") != path:
+                names.add(old.get("path"))
+                old = {**old, "path": path}
             names.add(path)
             self.recents = [r for r in self.recents if r.get("path") not in names]
             self.hidden = [h for h in self.hidden if h["path"] not in names]
@@ -314,31 +355,35 @@ class Registry:
                              daemon=True).start()
         return path
 
-    def unhide(self, ws, remove_missing=False):
+    def unhide(self, ws, remove=False):
         """Take a workspace off the hidden list and put its recents entry
-        back. Returns the entry of the hidden list, or None. A local
-        workspace whose directory is gone stays hidden, or with
-        remove_missing leaves the hidden list and the entry says removed."""
-        names = self._names(ws)
+        back. Returns the entry of the hidden list, or None when the
+        workspace is not hidden or the request does not fit its directory.
+
+        A local workspace whose directory is gone stays hidden: the
+        recents drop a missing workspace at once. A starred one goes
+        back, because a starred workspace can show as missing. With
+        remove, a missing workspace leaves the hidden list and nothing
+        else changes (the entry says removed). remove is the user's
+        click on Remove: the state of the disk alone never deletes."""
         with self.lock:
-            entry = next((h for h in self.hidden if h["path"] in names), None)
+            entry = self._hidden_named(ws)
         if entry is None:
             return None
-        try:
-            remote = parse_remote_workspace(entry["path"])
-        except ValueError:
-            remote = None
-        missing = not remote and not os.path.isdir(entry["path"])
-        if missing and not remove_missing:
+        missing = self._dir_missing(entry["path"])
+        recent = entry.get("recent")
+        if remove:
+            if not missing:
+                return None  # the directory is back: this is an unhide now
+        elif missing and not (isinstance(recent, dict) and recent.get("fav")):
             return None
         with self.lock:
             if entry not in self.hidden:
                 return None  # another request took it
             self.hidden.remove(entry)
-            if missing:
+            if remove:
                 self._save_hidden()
                 return {**entry, "removed": True}
-            recent = entry.get("recent")
             if isinstance(recent, dict) and not any(
                     r.get("path") == entry["path"] for r in self.recents):
                 # at the front: at its old place, a full list cuts it at once
@@ -346,7 +391,7 @@ class Registry:
                 del self.recents[24:]
             self._save()
             self._save_hidden()
-        if isinstance(recent, dict):
+        if isinstance(recent, dict) and not missing:
             if recent.get("remote_registered"):
                 self.monitor(entry["path"], touch=False, register_remote=True)
             elif self.watching():
@@ -892,6 +937,26 @@ SCAN_PRUNE = {"node_modules", "__pycache__", "build", "install", "log",
               "src", "snap", "Downloads", "Pictures", "Music", "Videos"}
 
 
+def looks_like_workspace(d, names=None):
+    """True for a directory that looks like a colcon workspace. names is
+    its listing, when the caller has it."""
+    if names is None:
+        try:
+            names = set(os.listdir(d))
+        except OSError:
+            return False
+    if "log" not in names and "build" not in names:
+        return False
+    has_build_logs = False
+    try:
+        has_build_logs = any(
+            n == "latest_build" or n.startswith("build_")
+            for n in os.listdir(os.path.join(d, "log")))
+    except OSError:
+        pass
+    return has_build_logs or ("src" in names and "install" in names)
+
+
 def discover_workspaces(root=None, max_depth=4):
     """Directories under root that look like colcon workspaces."""
     root = root or os.path.expanduser("~")
@@ -902,17 +967,9 @@ def discover_workspaces(root=None, max_depth=4):
             names = set(os.listdir(d))
         except OSError:
             return
-        if "log" in names or "build" in names:
-            has_build_logs = False
-            try:
-                has_build_logs = any(
-                    n == "latest_build" or n.startswith("build_")
-                    for n in os.listdir(os.path.join(d, "log")))
-            except OSError:
-                pass
-            if has_build_logs or ("src" in names and "install" in names):
-                found.append(d)
-                return  # a workspace does not nest more workspaces
+        if looks_like_workspace(d, names):
+            found.append(d)
+            return  # a workspace does not nest more workspaces
         if depth >= max_depth:
             return
         for n in sorted(names):
